@@ -1,0 +1,36 @@
+{
+  "name": "zcode-ide-database-marketplace",
+  "description": "zcode-ide-database 的本地插件市场：在 ZCode 中使用 JetBrains Database 风格的数据源面板与数据库 Agent 工具。",
+  "owner": {
+    "name": "qwq1999"
+  },
+  "plugins": [
+    {
+      "name": "zcode-ide-database",
+      "source": "./plugins/zcode-ide-database",
+      "displayName": "ZCode IDE Database",
+      "displayName_i18n": {
+        "zh-CN": "ZCode 数据库",
+        "en": "ZCode Database"
+      },
+      "description": "JetBrains Database-style data source tool window and db_* agent tools for ZCode: browse MySQL, MariaDB, PostgreSQL, SQLite, SQL Server, Oracle, Dameng, OceanBase and Redis, edit and run SQL in a console, inspect tables/DDL/EXPLAIN, and manage connections and drivers.",
+      "description_i18n": {
+        "zh-CN": "面向 ZCode 的 JetBrains Database 风格数据源工具窗与 db_* Agent 工具：浏览 MySQL、MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、达梦、OceanBase 与 Redis，在查询控制台编辑执行 SQL，查看表结构/DDL/执行计划，管理连接与驱动。"
+      },
+      "version": "0.1.0",
+      "author": {
+        "name": "qwq1999"
+      },
+      "category": "developer-tools",
+      "keywords": [
+        "database",
+        "mysql",
+        "postgresql",
+        "sqlite",
+        "redis",
+        "jdbc",
+        "sql"
+      ]
+    }
+  ]
+}

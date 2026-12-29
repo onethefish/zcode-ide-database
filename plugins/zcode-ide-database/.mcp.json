@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "database": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${ZCODE_PLUGIN_ROOT}/mcp-server.mjs"
+      ],
+      "env": {
+        "ZCODE_PLUGIN_ROOT": "${ZCODE_PLUGIN_ROOT}",
+        "ZCODE_PLUGIN_DATA": "${ZCODE_PLUGIN_DATA}"
+      },
+      "enabled": true,
+      "timeoutMs": 600000
+    }
+  }
+}

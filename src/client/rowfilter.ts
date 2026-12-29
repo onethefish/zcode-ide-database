@@ -1,0 +1,60 @@
+/**
+ * Free-text filter over the rows already returned for the current page.
+ *
+ * The grid shows `NULL` and `true`/`false` through {@link formatCell}, so the
+ * filter matches that same text — typing `null` finds null cells and `12` finds
+ * numeric cells without the user having to know the underlying type.
+ */
+import type { Row } from '../shared/types'
+import { formatCell } from './format'
+
+export function rowMatches(row: Row, needle: string): boolean {
+  const lowered = needle.toLowerCase()
+  return row.some((value) => formatCell(value).toLowerCase().includes(lowered))
+}
+
+/**
+ * Positions of the rows that should stay visible.
+ *
+ * The console renumbers the rows it renders, so it needs the original page
+ * positions as well: filtering out row two must not turn row three into row two.
+ */
+export function filterRowIndexes(rows: Row[], needle: string): number[] {
+  const trimmed = needle.trim()
+  const indexes: number[] = []
+  if (trimmed === '') {
+    for (const index of rows.keys()) indexes.push(index)
+    return indexes
+  }
+  rows.forEach((row, index) => {
+    if (rowMatches(row, trimmed)) indexes.push(index)
+  })
+  return indexes
+}
+
+/**
+ * One array of lowercase cell texts per row.
+ *
+ * Building the text is the expensive part of filtering (every cell goes through
+ * {@link formatCell}), so the console builds it once per page and reuses it on
+ * every keystroke. Cells are kept separate instead of being joined with a
+ * separator: a needle can then never match across a cell boundary, no matter
+ * what characters (including NUL) the cell text itself contains.
+ */
+export function rowHaystacks(rows: Row[]): string[][] {
+  return rows.map((row) => row.map((value) => formatCell(value).toLowerCase()))
+}
+
+/** Same result as {@link filterRowIndexes}, for haystacks from {@link rowHaystacks}. */
+export function filterRowIndexesByHaystacks(haystacks: string[][], needle: string): number[] {
+  const trimmed = needle.trim().toLowerCase()
+  const indexes: number[] = []
+  if (trimmed === '') {
+    for (const index of haystacks.keys()) indexes.push(index)
+    return indexes
+  }
+  haystacks.forEach((cells, index) => {
+    if (cells.some((cell) => cell.includes(trimmed))) indexes.push(index)
+  })
+  return indexes
+}

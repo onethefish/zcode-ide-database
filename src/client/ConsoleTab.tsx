@@ -1,0 +1,2953 @@
+import { t, translateMessage, useLocale } from './i18n'
+/**
+ * Query console in its own right Sidebar tab, opened from the toolbar button.
+ *
+ * A relational data source gets an SQL editor with paging over the statement
+ * that was executed; a Redis data source gets the same split view (a grid of
+ * keys on top, the selected value below) plus a command box, which is how IDEA
+ * presents Redis.
+ */
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import type {
+  CellValue,
+  ClientConnection,
+  ColumnInfo,
+  DbSettings,
+  ExplainResult,
+  QueryResult,
+  RedisCommandResult,
+  RedisKeyInfo,
+  RedisScanResult,
+  RedisValue,
+  Row,
+  SchemaInfo,
+} from '../shared/types'
+import { ApiError, api } from './api'
+import { DataGrid, type CellMenuTarget } from './DataGrid'
+import { formatCell, formatMs, looksLikeDdl, looksLikeRedisWrite, looksLikeWrite } from './format'
+import { annotateHistory, clearHistory, pushHistory, readHistory, readPins, togglePin, type HistoryEntry } from './history'
+import { filterRedisKeys } from './rediskeys'
+import { formatSql } from './sqlformat'
+import { columnValues, commaValues, copyText, type ColumnMenuItem } from './colmenu'
+import { cellCopyText, rowToTsv } from './cellmenu'
+import { expandTruncatedRows } from './cellvalue'
+import { useCopyFlash } from './copyflash'
+import { columnSignature, identityOrder, moveColumn, orderColumns, orderRows } from './columnOrder'
+import { moveWidthsForColumns } from './columnWidths'
+import { hiddenColumnId, hideColumns, onlyColumn, pruneHidden, readHidden, toggleHidden, writeHidden } from './columnhide'
+import { RedisValuePanel } from './redisview'
+import { usePopoverDismiss } from './popover'
+import { txButtonDisabled, type TxAction, type TxState } from './transaction'
+import { nextRowSort, sortRowsWithOrder, type RowSort } from './rowsort'
+import { filterRowIndexesByHaystacks, rowHaystacks } from './rowfilter'
+import { pageable, wrapPage } from './pagesql'
+import { applyCommandCompletion, commandCompletion, keyCompletion } from './rediscommands'
+import { pickStatement, statementAtCaret } from './sqlselection'
+import { splitStatements } from './multistatement'
+import { readAllowedNumber, readFlag, readText, writeFlag, writeNumber, writeText } from './prefs'
+import { shortcutHit, shortcutLabel } from './keymap'
+import type { ShortcutId } from '../shared/keymap'
+import { sqlDialectOf } from '../shared/dialect'
+import { downloadText, exportFilename, renderExport, toCsv, toJson, toMarkdown, toTsv, type ExportFormat } from './export'
+import { cellWhere, groupCountSql, inListOf, insertStatement, insertStatements, columnNames, selectColumnsSql, isBinaryCell, isBinaryType, tableFromStatement } from './tablesql'
+import { applyCompletion, wordAtCaret, type Completion } from './complete'
+import { complete as completeRequest } from './completion/engine'
+import { matchScore } from './completion/rank'
+import { ConsoleCompletionCatalog } from './completion/catalog'
+import { logCompletionMetrics, recentCompletions, completionFrequency, rememberCompletion } from './completionhistory'
+import { collectRows } from './pagedrows'
+import { planTextOf } from './plan'
+import { MAX_SQL_IMPORT_BYTES, mergeSqlFile, scriptFileText } from './sqlfile'
+import { toggleSqlComment } from './sqlcomment'
+import { ClockIcon, CopyIcon, DatabaseIcon, DownloadIcon, MoreIcon, PlayIcon, StopIcon, TableIcon, TerminalIcon } from './icons'
+import { consoleActionIcon, setConsoleActionOrder, useConsoleActionOrder } from './consoleactions'
+import { setConsoleAutoComplete, useConsoleAutoComplete } from './consoleprefs'
+import { fitActionCount } from './toolbaroverflow'
+import { MenuGroupList, type MenuGroupSpec } from './menugroups'
+import type { ConsoleActionId } from '../shared/consoleactions'
+import { openTableTab, readConsoleTabParams } from './tab-open'
+import {
+  Banner,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  Loading,
+  SearchSelect,
+  Tag,
+  type ConfirmRequest,
+} from './ui'
+import { HistoryPanel, KeyGrid, PagerButton, formatCount } from './console-view'
+import { redisValueText } from './redisvalue'
+import { CellValueModal } from './CellValueModal'
+import { cellValueView, type CellValueView } from './cellvalue'
+
+/** What the tab body receives: the framework's tab reader. */
+export interface ConsoleTabProps {
+  useTabInfo?: () => { tab?: { navigation?: { params?: unknown } } } | undefined
+}
+
+interface Failure {
+  message: string
+  detail?: string
+  /** Present only when the failure came from a replayable SQL run. */
+  retry?: () => void
+}
+
+/** One button of the SQL console toolbar; rendered inline or inside the "…" menu. */
+interface ConsoleToolbarAction {
+  id: ConsoleActionId
+  label: string
+  /** Toolbar text when it differs from the menu label (the copy flash). */
+  visibleLabel?: string
+  title?: string
+  /** Accessible name when it has to differ from the visible label (icon-only history). */
+  ariaLabel?: string
+  variant?: 'default' | 'primary' | 'ghost'
+  disabled?: boolean
+  loading?: boolean
+  expanded?: boolean
+  onClick?: () => void
+}
+
+import { CONSOLE_PAGE_KEY, readPageSize, writePageSize } from './pagesize'
+
+/** Redis accepts up to 16 logical databases by default; allow a generous ceiling. */
+const REDIS_DB_CHOICES = Array.from({ length: 4096 }, (_, index) => index)
+const REDIS_DB_KEY_PREFIX = 'zcode-ide-database.redis-db.v1:'
+const SCHEMA_KEY_PREFIX = 'zcode-ide-database.schema.v1:'
+
+const TTL_ONLY_KEY = 'zcode-ide-database.redis.ttl-only.v1'
+/** 中文输入法用回车确认候选词时，KeyboardEvent 带 isComposing 标记。 */
+function composing(event: { nativeEvent: Event }): boolean {
+  return (event.nativeEvent as unknown as { isComposing?: boolean }).isComposing === true
+}
+
+/** A single typed identifier character may open the completion popup. */
+function opensCompletion(previous: string, next: string): boolean {
+  if (next.length !== previous.length + 1) return false
+  let index = 0
+  while (index < previous.length && previous[index] === next[index]) index += 1
+  const typed = next.charAt(index)
+  return typed !== '' && /[\w$.\u4e00-\u9fa5`"]/.test(typed)
+}
+
+const PAGE_SIZES = [200, 500, 1000, 2000, 5000]
+/** Pseudo page size meaning "run the statement once and show everything". */
+const ALL_PAGE_SIZE = 0
+/** The host caps one response at 5,000 rows; "全部" takes that whole ceiling. */
+const ALL_ROWS = 5000
+
+const noTabInfo = (): undefined => undefined
+
+// Stable stand-ins so the memoized projections below keep their identity when a
+// run returns no rows (or has not run yet).
+const EMPTY_COLUMNS: ColumnInfo[] = []
+const EMPTY_ROWS: Row[] = []
+
+function failureText(error: unknown): Failure {
+  if (error instanceof ApiError) return { message: translateMessage(error.message), ...(error.detail ? { detail: translateMessage(error.detail) } : {}) }
+  return { message: translateMessage(error instanceof Error ? error.message : String(error)) }
+}
+
+/** Batches pulled for a full export, and the ceiling that protects memory. */
+const EXPORT_BATCH = 2000
+const EXPORT_LIMIT = 50000
+
+/**
+ * Run one call that needs an open connection, opening it once when the tab was
+ * created before a connection existed (a cold app has no live connection).
+ */
+async function withConnection<T>(id: string, action: () => Promise<T>): Promise<T> {
+  try {
+    return await action()
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'not-connected') {
+      await api.connect(id)
+      return await action()
+    }
+    throw error
+  }
+}
+
+async function queryWithRetry(id: string, sql: string, maxRows: number, allowWrite: boolean, stmtKey: string, schema = ''): Promise<QueryResult> {
+  return withConnection(id, () =>
+    api.query({ id, sql, maxRows, allowWrite, stmtKey, ...(schema === '' ? {} : { schema }) }),
+  )
+}
+
+/** One console body: SQL editor + pager, or Redis key grid + command box. */
+function ConsoleBody({ initialConnectionId, initialSchema, initialSql }: { initialConnectionId?: string; initialSchema?: string; initialSql?: string }): ReactElement {
+  const [connections, setConnections] = useState<ClientConnection[]>([])
+  const [settings, setSettings] = useState<DbSettings | null>(null)
+  const [selectedId, setSelectedId] = useState(initialConnectionId ?? '')
+  const [loadError, setLoadError] = useState('')
+
+  /** The SQL schema (MySQL database) the console runs in; '' keeps the login default. */
+  const [schema, setSchema] = useState(initialSchema ?? '')
+  const [schemas, setSchemas] = useState<SchemaInfo[]>([])
+  /** Redis logical database; null keeps the data source's configured db. */
+  const [redisDb, setRedisDb] = useState<number | null>(null)
+  const [redisDatabases, setRedisDatabases] = useState<number | null>(null)
+
+  const [statement, setStatement] = useState(initialSql ?? '')
+  /** Seeded text survives the first "source switch" reset below; later switches clear it. */
+  const seededStatement = useRef(initialSql !== undefined && initialSql !== '')
+  const [result, setResult] = useState<QueryResult | null>(null)
+  const [failure, setFailure] = useState<Failure | null>(null)
+  const [running, setRunning] = useState(false)
+  const [page, setPage] = useState(0)
+  // "全部" stores the ALL_PAGE_SIZE pseudo value (0); include it in the
+  // read whitelist or a reload silently falls back to 500.
+  const [pageSize, setPageSize] = useState(() => readPageSize(CONSOLE_PAGE_KEY, [...PAGE_SIZES, ALL_PAGE_SIZE], 500))
+  const [pageDraft, setPageDraft] = useState('1')
+  const [pageFallback, setPageFallback] = useState(false)
+  /** True while the page we are loading is the recovery run for an empty page. */
+  const recoveringPage = useRef(false)
+  const [rowFilter, setRowFilter] = useState('')
+  const [base, setBase] = useState('')
+  const [sourceSql, setSourceSql] = useState('')
+  const [rowSort, setRowSort] = useState<RowSort | null>(null)
+  /** Checked rows of the current page (indices into shownRows). */
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set())
+  /** Anchor for shift-click range selection. */
+  const selectionAnchor = useRef<number | null>(null)
+  /** Rows currently painted; a ref keeps the selection callbacks stable for the memoized grid. */
+  const shownRowsRef = useRef<Row[]>([])
+  /** Toggle one checkbox; shift-click extends from the last clicked row. */
+  const selectRow = useCallback((rowIndex: number, extend: boolean): void => {
+    // Capture the anchor before the state updater runs: setState updaters are
+    // deferred, so reading `selectionAnchor.current` inside it would see the
+    // value reassigned below (the clicked row) and the range would collapse to
+    // the clicked row alone.
+    const anchor = selectionAnchor.current
+    setSelectedRows((current) => {
+      const next = new Set(current)
+      if (extend && anchor !== null) {
+        // Shift-click extends the selection; it never clears a selected range
+        // based on the clicked row's current state.
+        const from = Math.min(anchor, rowIndex)
+        const to = Math.max(anchor, rowIndex)
+        for (let index = from; index <= to; index += 1) next.add(index)
+        return next
+      }
+      if (next.has(rowIndex)) next.delete(rowIndex)
+      else next.add(rowIndex)
+      return next
+    })
+    selectionAnchor.current = rowIndex
+  }, [])
+  const toggleAllRows = useCallback((): void => {
+    const rows = shownRowsRef.current
+    setSelectedRows((current) => (current.size === rows.length ? new Set() : new Set(rows.map((_, index) => index))))
+  }, [])
+  const [columnOrder, setColumnOrder] = useState<number[] | null>(null)
+  const [hiddenColumns, setHiddenColumns] = useState<string[] | null>(() => readHidden('console:sql'))
+  const [cellView, setCellView] = useState<CellValueView | null>(null)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportNote, setExportNote] = useState('')
+  /** Copies from the export menu and reports it in the bar, like the toolbar copies do. */
+  const noteCopied = useCallback(
+    (label: string) =>
+      (ok: boolean): void => {
+        setExportNote(ok ? t("{p1} 已复制", { p1: label }) : t("复制失败：这个环境不允许访问剪贴板"))
+      },
+    [],
+  )
+  /** Copy and export notes are transient: they clear themselves so the bar does not stale. */
+  useEffect(() => {
+    if (exportNote === '') return undefined
+    const timer = setTimeout(() => setExportNote(''), 2500)
+    return () => clearTimeout(timer)
+  }, [exportNote])
+  const exportCancelled = useRef(false)
+  const [exporting, setExporting] = useState(false)
+  const exportAnchor = useRef<HTMLSpanElement | null>(null)
+  const closeExport = useCallback(() => setExportOpen(false), [])
+  usePopoverDismiss(exportOpen, closeExport, exportAnchor)
+
+  /** Console toolbar: the saved order and how many buttons fit before the "…" menu. */
+  const actionOrder = useConsoleActionOrder()
+  const [visibleActions, setVisibleActions] = useState(actionOrder.length)
+  const [overflowOpen, setOverflowOpen] = useState(false)
+  const actionsRef = useRef<HTMLSpanElement>(null)
+  const overflowWrapRef = useRef<HTMLSpanElement>(null)
+  const visibleExportWrapRef = useRef<HTMLSpanElement>(null)
+  const closeOverflow = useCallback(() => setOverflowOpen(false), [])
+  usePopoverDismiss(overflowOpen, closeOverflow, overflowWrapRef)
+  const measureToolbar = useCallback((): void => {
+    const container = actionsRef.current
+    if (container === null) return
+    const slots = Array.from(container.querySelectorAll<HTMLElement>('[data-console-action]'))
+    const widths = slots.map((slot) => slot.getBoundingClientRect().width || slot.offsetWidth)
+    const overflowSlot = container.querySelector<HTMLElement>('[data-console-overflow]')
+    const overflowWidth =
+      overflowSlot === null ? 0 : overflowSlot.getBoundingClientRect().width || overflowSlot.offsetWidth
+    const next = fitActionCount(widths, container.clientWidth, overflowWidth)
+    setVisibleActions((previous) => (previous === next ? previous : next))
+    if (next === actionOrder.length) setOverflowOpen((open) => (open ? false : open))
+  }, [actionOrder.length])
+  useLayoutEffect(() => {
+    measureToolbar()
+  })
+  useEffect(() => {
+    const container = actionsRef.current
+    if (container === null || typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(() => measureToolbar())
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [measureToolbar])
+  useLayoutEffect(() => {
+    // The export popover follows its own button, or the "…" button when the
+    // export action itself is one of the hidden ones.
+    exportAnchor.current =
+      actionOrder.indexOf('export') < visibleActions ? visibleExportWrapRef.current : overflowWrapRef.current
+  })
+  const [multiProgress, setMultiProgress] = useState<{ index: number; total: number } | null>(null)
+  const [multiNote, setMultiNote] = useState('')
+  const [scriptResults, setScriptResults] = useState<QueryResult[]>([])
+  const [scriptIndex, setScriptIndex] = useState(0)
+
+  const [pattern, setPattern] = useState('*')
+  const [scanType, setScanType] = useState('')
+  const [ttlOnly, setTtlOnly] = useState(() => readFlag(TTL_ONLY_KEY, false))
+  const [scanMs, setScanMs] = useState<number | null>(null)
+  const [keyFilter, setKeyFilter] = useState('')
+  const [scan, setScan] = useState<RedisScanResult | null>(null)
+  const [scanning, setScanning] = useState(false)
+  /** The pattern/type the listed keys were scanned with; a drifted box cannot continue. */
+  const [scanQuery, setScanQuery] = useState<{ pattern: string; type: string } | null>(null)
+  const [selectedKey, setSelectedKey] = useState('')
+  const [value, setValue] = useState<RedisValue | null>(null)
+  const [valueError, setValueError] = useState<Failure | null>(null)
+  /** What the value banner retries: the failing command, key load or refresh. */
+  const [valueRetry, setValueRetry] = useState<(() => void) | null>(null)
+  /** Last Redis command text so the error banner can retry it. */
+  const lastCommand = useRef<string | null>(null)
+  const [command, setCommand] = useState('')
+  const [commandRunning, setCommandRunning] = useState(false)
+  const [commandResult, setCommandResult] = useState<RedisCommandResult | null>(null)
+
+  const [confirm, setConfirm] = useState<{ request: ConfirmRequest; resolve: (ok: boolean) => void } | null>(null)
+
+  const [history, setHistory] = useState<HistoryEntry[]>(() => readHistory('sql'))
+  const [pins, setPins] = useState<HistoryEntry[]>(() => readPins('sql'))
+  const [historyKindSeen, setHistoryKindSeen] = useState('sql')
+  const [historyOpen, setHistoryOpen] = useState(false)
+
+  const stmtRef = useRef('')
+  /** Bumped whenever a request must no longer touch the UI (source/schema switch). */
+  const runToken = useRef(0)
+  const runningRef = useRef(0)
+  /** Plans are invalidated by the same switching actions as query results. */
+  const planToken = useRef(0)
+  /** schema listings are per-source; a late response from the old source must not land. */
+  const schemaRequest = useRef(0)
+  /** The grid the plan replaced, so closing the plan can bring the rows back. */
+  const resultBeforePlan = useRef<QueryResult | null>(null)
+  /** Row count and duration of the run that just finished, for the history list. */
+  const lastRun = useRef<{ rows: number; elapsedMs: number } | null>(null)
+  /** Text of the last submitted run so the error banner can retry it. */
+  const lastAttempt = useRef<string | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  /** Two console tabs open at once must not share the completion popup ids. */
+  const completeId = useId()
+  const filterRef = useRef<HTMLInputElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const [selectedRun, setSelectedRun] = useState(false)
+  const [planRunning, setPlanRunning] = useState(false)
+  const [plan, setPlan] = useState<ExplainResult | null>(null)
+  const [tx, setTx] = useState<TxState>('idle')
+  const [txBusy, setTxBusy] = useState(false)
+  const [txNote, setTxNote] = useState('')
+  const scanCursorRef = useRef('0')
+  const redisDatabasesLoaded = useRef(false)
+  const recallRef = useRef(-1)
+  const recallDraft = useRef('')
+
+  const connection = connections.find((item) => item.id === selectedId)
+  const isRedis = connection?.dialect === 'redis'
+  const historyKind = isRedis ? 'redis' : 'sql'
+
+  // History is per console kind and must be right in the render that adopts the
+  // source: loading it in an effect would leave the first ↑/↓ of a freshly opened
+  // Redis console looking at the SQL history for one frame.
+  if (historyKindSeen !== historyKind) {
+    setHistoryKindSeen(historyKind)
+    setHistory(readHistory(historyKind))
+    setPins(readPins(historyKind))
+    setHistoryOpen(false)
+    recallRef.current = -1
+  }
+  /** The logical database every Redis call in this console targets. */
+  const activeRedisDb = redisDb ?? connection?.redisDb ?? 0
+  // Remember the picked database per connection so reopening the console does
+  // not send the first scan back to db0.
+  const configuredDb = connection?.redisDb ?? 0
+  useEffect(() => {
+    if (!isRedis || selectedId === '') return
+    setRedisDb(readAllowedNumber(`${REDIS_DB_KEY_PREFIX}${selectedId}`, REDIS_DB_CHOICES, configuredDb))
+  }, [configuredDb, isRedis, selectedId])
+  // A remembered index can point past the last logical database of a resized server.
+  useEffect(() => {
+    if (!isRedis || redisDatabases === null || redisDb === null) return
+    if (redisDb < redisDatabases) return
+    const fallback = Math.min(Math.max(configuredDb, 0), redisDatabases - 1)
+    setRedisDb(fallback)
+    if (selectedId !== '') writeNumber(`${REDIS_DB_KEY_PREFIX}${selectedId}`, fallback)
+  }, [configuredDb, isRedis, redisDatabases, redisDb, selectedId])
+
+  /** The schema SQL runs in when the user has not picked another one. */
+  const defaultSchema =
+    connection === undefined
+      ? ''
+      : connection.dialect === 'mysql' || connection.dialect === 'generic'
+        ? connection.database
+        : connection.dialect === 'postgres'
+          ? 'public'
+          : connection.dialect === 'sqlite'
+            ? 'main'
+            : connection.dialect === 'mssql'
+              ? 'dbo'
+              : connection.user
+
+  // A remembered schema can disappear (renamed or dropped): fall back instead of a blank picker.
+  useEffect(() => {
+    if (schema === '' || schema === defaultSchema || schemas.length === 0) return
+    if (schemas.some((item) => item.name === schema)) return
+    setSchema(defaultSchema)
+    if (selectedId !== '') writeText(`${SCHEMA_KEY_PREFIX}${selectedId}`, defaultSchema)
+  }, [defaultSchema, schema, schemas, selectedId])
+
+  const askConfirm = useCallback((message: string, detail?: string): Promise<boolean> => {
+    return new Promise<boolean>((resolve) => {
+      setConfirm({
+        request: { title: t("确认执行"), message, detail, danger: true, confirmLabel: t("执行") },
+        resolve,
+      })
+    })
+  }, [])
+
+  const resolveConfirm = (ok: boolean): void => {
+    confirm?.resolve(ok)
+    setConfirm(null)
+  }
+
+  // Connections + settings on mount; keep the initial selection when it exists.
+  useEffect(() => {
+    let alive = true
+    void (async () => {
+      try {
+        const status = await api.status()
+        if (!alive) return
+        setConnections(status.config.connections)
+        setSettings(status.config.settings)
+        setConsoleActionOrder(status.config.settings.consoleActions)
+        setConsoleAutoComplete(status.config.settings.consoleAutoComplete !== false)
+        setSelectedId((previous) => {
+          if (previous !== '' && status.config.connections.some((item) => item.id === previous)) return previous
+          return status.config.connections[0]?.id ?? ''
+        })
+      } catch (error) {
+        if (alive) setLoadError(failureText(error).message)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const toggleStatementPin = useCallback((entry: HistoryEntry): void => {
+    togglePin(historyKind, entry.statement)
+    setPins(readPins(historyKind))
+  }, [historyKind])
+
+  const clearStatementHistory = useCallback((): void => {
+    setHistory(clearHistory('sql'))
+    recallRef.current = -1
+  }, [])
+
+  const clearCommandHistory = useCallback((): void => {
+    setHistory(clearHistory('redis'))
+    recallRef.current = -1
+  }, [])
+
+  // Database/Schema choices come from the host cache when the source is offline,
+  // and from a live listing once it is connected.
+  const loadSchemaList = useCallback(async (id: string): Promise<void> => {
+    if (id === '') return
+    const request = ++schemaRequest.current
+    try {
+      const list = await api.schemas(id)
+      if (request !== schemaRequest.current) return
+      setSchemas(list.schemas)
+    } catch {
+      // Keep the login default; the list retries after the first successful query.
+    }
+  }, [])
+
+  useEffect(() => {
+    if (selectedId === '' || isRedis) return
+    void loadSchemaList(selectedId)
+  }, [isRedis, loadSchemaList, selectedId])
+
+  // A remembered schema can disappear (dropped database, revoked privilege);
+  // fall back instead of sending the host a name it can no longer resolve.
+  useEffect(() => {
+    if (selectedId === '' || schema === '' || schemas.length === 0) return
+    const insensitive = connection?.dialect === 'mysql' || connection?.dialect === 'generic'
+    const known = schemas.some((item) =>
+      insensitive ? item.name.toLowerCase() === schema.toLowerCase() : item.name === schema,
+    )
+    if (known) return
+    setSchema(defaultSchema)
+    writeText(`${SCHEMA_KEY_PREFIX}${selectedId}`, defaultSchema)
+  }, [connection?.dialect, defaultSchema, schema, schemas, selectedId])
+
+  /* -- Ctrl+Space completion ------------------------------------------------
+   * The completion engine owns statement analysis, candidate providers and
+   * ranking; this component only keeps the popup, the keyboard handling and one
+   * metadata catalog per console (the catalog caches schema/table/column reads). */
+  const [caretPos, setCaretPos] = useState(0)
+  const [suggestions, setSuggestions] = useState<Completion[] | null>(null)
+  const [suggestionIndex, setSuggestionIndex] = useState(0)
+  const completionAnchor = useRef<HTMLSpanElement>(null)
+  const completionCatalog = useRef<ConsoleCompletionCatalog | null>(null)
+  const completionRequest = useRef(0)
+  const completionAbort = useRef<AbortController | null>(null)
+  const autoComplete = useConsoleAutoComplete()
+  /** Set by the editor when the last change typed exactly one character. */
+  const autoCompletePending = useRef(false)
+  /** Statement/caret the open popup was fetched for. */
+  const suggestionSnapshot = useRef<{ statement: string; caret: number } | null>(null)
+  const closeSuggestions = useCallback(() => setSuggestions(null), [])
+  usePopoverDismiss(suggestions !== null, closeSuggestions, completionAnchor)
+
+  const suggestionPrefix = wordAtCaret(statement, caretPos).prefix
+  // The engine ranked the list for the prefix it was asked about; typing narrows
+  // it locally for an instant response, and the debounced refresh below replaces
+  // it with a list fetched for the caret's new clause once the user pauses.
+  const suggestionItems =
+    suggestions === null
+      ? []
+      : suggestions.filter((item) => matchScore(item.name, suggestionPrefix) >= 0)
+  // Typing narrows the list without resetting the cursor, so clamp it on read.
+  const activeSuggestionIndex = suggestionItems.length === 0 ? 0 : suggestionIndex % suggestionItems.length
+  useEffect(() => {
+    if (suggestions === null) return
+    // Keep the highlighted row in sight when the list is taller than the popup.
+    const active = completionAnchor.current?.querySelector<HTMLElement>('.dshdb-complete-active')
+    // Older jsdom builds omit scrollIntoView; the popup is still usable without it.
+    if (active !== null && active !== undefined && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ block: 'nearest' })
+    }
+  }, [activeSuggestionIndex, suggestions])
+
+  // A different data source means different metadata: drop the cached catalog so
+  // the first popup after switching reads the new server's schema/table names.
+  useEffect(() => {
+    completionCatalog.current = null
+    completionAbort.current?.abort()
+  }, [connection?.id])
+
+
+  const openSuggestions = useCallback(async (options?: { silentWhenEmpty?: boolean }): Promise<void> => {
+    if (connection === undefined || connection.dialect === 'redis') return
+    const target = schema !== '' ? schema : defaultSchema
+    const catalog =
+      completionCatalog.current ??
+      new ConsoleCompletionCatalog(connection.id, () => schemas.map((item) => item.name))
+    completionCatalog.current = catalog
+    // A fast typist opens several popups per second: cancel the metadata reads
+    // of the previous popup so a slower, older request cannot replace the list
+    // that matches the current text.
+    completionAbort.current?.abort()
+    const controller = new AbortController()
+    completionAbort.current = controller
+    const request = ++completionRequest.current
+    const started = performance.now()
+    try {
+      const result = await completeRequest({
+        statement,
+        caret: caretPos,
+        dialect: connection.dialect,
+        schema: target,
+        catalog,
+        recent: recentCompletions(),
+        frequency: completionFrequency(),
+        signal: controller.signal,
+      })
+      if (request !== completionRequest.current) return
+      logCompletionMetrics(
+        Math.round(performance.now() - started),
+        result.items.length,
+        result.analysis.word.prefix,
+      )
+      // Inside a string literal or comment there is nothing to complete; keep
+      // the popup closed instead of showing a list the caret cannot use.
+      if (result.analysis.inLiteral === true) {
+        setSuggestions(null)
+        return
+      }
+      // An automatically opened popup that has nothing to offer is pure noise;
+      // Ctrl+Space still shows the empty state on purpose (it answers a question).
+      if (options?.silentWhenEmpty === true && result.items.length === 0) return
+      setSuggestionIndex(0)
+      suggestionSnapshot.current = { statement, caret: caretPos }
+      setSuggestions(result.items)
+    } catch (error) {
+      if (request !== completionRequest.current || controller.signal.aborted) return
+      setFailure(failureText(error))
+    }
+  }, [caretPos, connection, defaultSchema, schema, schemas, statement])
+
+  const insertSuggestion = useCallback(
+    (picked: Completion): void => {
+      const next = applyCompletion(
+        statement,
+        caretPos,
+        picked.insert ?? picked.name,
+        connection?.dialect ?? 'mysql',
+        picked.kind,
+        picked.insert !== undefined,
+      )
+      setSelectedRun(false)
+      setStatement(next.statement)
+      setSuggestions(null)
+      // Expanded `*` and template snippets are not identifiers worth ranking.
+      if (picked.kind !== 'snippet' && picked.name !== '*') rememberCompletion(picked.name)
+      setCaretPos(next.caret)
+      setTimeout(() => {
+        const area = inputRef.current
+        if (area === null) return
+        area.focus()
+        area.setSelectionRange(next.caret, next.caret)
+      }, 0)
+    },
+    [caretPos, connection, statement],
+  )
+
+  // Typing opens the popup once the user pauses briefly; another keystroke
+  // restarts the timer so the fetched list matches the text that triggered it.
+  // While the popup is open the same pause re-runs the request when the text or
+  // caret moved on, so a new clause (FROM, comma, space) gets its own names.
+  useEffect(() => {
+    if (suggestions !== null) {
+      autoCompletePending.current = false
+      const fetched = suggestionSnapshot.current
+      if (fetched !== null && fetched.statement === statement && fetched.caret === caretPos) return
+      const refresh = window.setTimeout(() => {
+        void openSuggestions()
+      }, 120)
+      return () => window.clearTimeout(refresh)
+    }
+    if (!autoComplete || !autoCompletePending.current) return
+    const timer = window.setTimeout(() => {
+      autoCompletePending.current = false
+      // A word starting with a digit is a numeric literal (`LIMIT 10`, `id = 1`):
+      // no identifier can start there, so do not flash an empty popup.
+      const word = wordAtCaret(statement, caretPos)
+      if (word.quote === '' && /^\d/u.test(word.prefix)) return
+      void openSuggestions({ silentWhenEmpty: true })
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [autoComplete, caretPos, openSuggestions, statement, suggestions])
+
+  /** Run the console statement; `page`/`size` wrap a bare SELECT into one page. */
+  const execute = useCallback(
+    async (target: { statement: string; page: number; size: number; allowWrite: boolean; fallback?: boolean }): Promise<void> => {
+      setRowSort(null)
+      setRowFilter('')
+      setScriptResults([])
+      resultBeforePlan.current = null
+      const text = target.statement.trim()
+      if (text === '' || selectedId === '') return
+      if (runningRef.current > 0 && target.fallback !== true) return
+      runningRef.current += 1
+      const token = ++runToken.current
+      const stmtKey = `console-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      stmtRef.current = stmtKey
+      setRunning(true)
+      setPlan(null)
+      setFailure(null)
+      setMultiNote('')
+      try {
+        const paged = pageable(text, sqlDialectOf(connection?.dialect))
+        const showAll = target.size === ALL_PAGE_SIZE
+        const sqlText = paged && !showAll ? wrapPage(connection?.dialect ?? 'mysql', text, target.size, target.page) : text
+        const maxRows = showAll ? ALL_ROWS : target.size
+        const next = await queryWithRetry(selectedId, sqlText, maxRows, target.allowWrite, stmtKey, schema)
+        if (token !== runToken.current) return
+        if (paged && !showAll && target.page > 0 && next.rows.length === 0) {
+          // The page ran past the end (rows were deleted or the condition got narrower):
+          // nothing tells us how many pages are left, so show the first page instead of a blank grid.
+          recoveringPage.current = true
+          setPageFallback(true)
+          void execute({ statement: text, page: 0, size: target.size, allowWrite: target.allowWrite, fallback: true })
+          return
+        }
+        setResult(next)
+        if (recoveringPage.current) recoveringPage.current = false
+        else setPageFallback(false)
+        setPage(paged && !showAll ? target.page : 0)
+        setBase(paged ? text : '')
+        setSourceSql(text)
+        lastRun.current = { rows: next.rows.length, elapsedMs: next.elapsedMs }
+        if (looksLikeDdl(text, sqlDialectOf(connection?.dialect))) {
+          completionCatalog.current?.clear()
+          void loadSchemaList(selectedId)
+        }
+      } catch (error) {
+        if (token !== runToken.current) return
+        setResult(null)
+        setFailure({
+          ...failureText(error),
+          retry: () => {
+            const text = lastAttempt.current
+            if (text !== null) void runText(text)
+          },
+        })
+      } finally {
+        runningRef.current = Math.max(0, runningRef.current - 1)
+        if (token === runToken.current) setRunning(false)
+      }
+    },
+    [connection?.dialect, loadSchemaList, schema, selectedId],
+  )
+
+  /** Run several statements in order; every result is kept so the grid can flip between them. */
+  const executeScript = async (parts: string[]): Promise<void> => {
+    setRowSort(null)
+    setRowFilter('')
+    setScriptResults([])
+    if (selectedId === '') return
+    if (runningRef.current > 0) return
+    runningRef.current += 1
+    const token = ++runToken.current
+    setRunning(true)
+    setPlan(null)
+    setFailure(null)
+    setMultiNote('')
+    setExportOpen(false)
+    const collected: QueryResult[] = []
+    let last: QueryResult | null = null
+    // Record the script on submission so a partial run still appears in
+    // history; a later statement failing must not erase the whole script.
+    setHistory(pushHistory('sql', parts.join(';\n')))
+    try {
+      for (const [index, part] of parts.entries()) {
+        if (token !== runToken.current) return
+        setMultiProgress({ index: index + 1, total: parts.length })
+        const stmtKey = `console-${Date.now().toString(36)}-${index}`
+        stmtRef.current = stmtKey
+        try {
+          last = await queryWithRetry(
+            selectedId,
+            part,
+            pageSize === ALL_PAGE_SIZE ? ALL_ROWS : pageSize,
+            looksLikeWrite(part, sqlDialectOf(connection?.dialect)),
+            stmtKey,
+            schema,
+          )
+          if (token !== runToken.current) return
+          collected.push(last)
+        } catch (error) {
+          if (token !== runToken.current) return
+          setScriptResults(collected)
+          setScriptIndex(Math.max(0, collected.length - 1))
+          const failure = failureText(error)
+          setFailure({ message: t("第 {p1}/{p2} 条语句执行失败：{p3}", { p1: index + 1, p2: parts.length, p3: failure.message }), detail: failure.detail ?? part })
+          if (last !== null) {
+            setResult(last)
+            setPage(0)
+            setBase('')
+          }
+          return
+        }
+      }
+      if (token !== runToken.current) return
+      setResult(last)
+      setScriptResults(collected)
+      setScriptIndex(Math.max(0, collected.length - 1))
+      setPage(0)
+      setBase('')
+      setSourceSql(parts[parts.length - 1] ?? '')
+      setMultiNote(t("已顺序执行 {p1} 条语句", { p1: parts.length }))
+      if (last !== null) setHistory(annotateHistory('sql', parts.join(';\n'), { rows: last.rows.length, elapsedMs: last.elapsedMs }))
+      if (parts.some((part) => looksLikeDdl(part, sqlDialectOf(connection?.dialect)))) {
+        completionCatalog.current?.clear()
+        void loadSchemaList(selectedId)
+      }
+    } finally {
+      runningRef.current = Math.max(0, runningRef.current - 1)
+      setMultiProgress(null)
+      if (token === runToken.current) setRunning(false)
+    }
+  }
+
+  /** Read a `.sql` file into the editor at the caret: a script never replaces what is there. */
+  const importSqlFile = async (file: File | undefined): Promise<void> => {
+    if (file === undefined) return
+    if (file.size > MAX_SQL_IMPORT_BYTES) {
+      setFailure({ message: t("文件过大：{p1}（上限 {p2} MB）", { p1: file.name, p2: String(MAX_SQL_IMPORT_BYTES / 1024 / 1024) }) })
+      return
+    }
+    try {
+      const imported = await file.text()
+      const area = inputRef.current
+      const merged = mergeSqlFile(statement, imported, area?.selectionStart ?? statement.length)
+      if (merged.text === statement) {
+        setFailure({ message: t("文件里没有可导入的 SQL：{filename}", { filename: file.name }) })
+        return
+      }
+      setSelectedRun(false)
+      setFailure(null)
+      setStatement(merged.text)
+      window.setTimeout(() => {
+        area?.focus()
+        area?.setSelectionRange(merged.caret, merged.caret)
+      }, 0)
+    } catch (error) {
+      setFailure(failureText(error))
+    }
+  }
+
+  /** Write the editor to a `.sql` file, so a script typed here can be kept or versioned. */
+  const saveSqlFile = (): void => {
+    const script = scriptFileText(statement)
+    if (script === '') return
+    setFailure(null)
+    downloadText(exportFilename('', 'console', 'sql'), 'application/sql', script)
+  }
+
+  /** Shared by both run entry points: confirm writes, split, execute. */
+  const runText = async (text: string): Promise<void> => {
+    lastAttempt.current = text
+    setExportOpen(false)
+    const body = text.trim()
+    if (body === '') return
+    const parts = splitStatements(body, sqlDialectOf(connection?.dialect))
+    if (parts.length === 0) return
+    const isWrite = parts.some((part) => looksLikeWrite(part, sqlDialectOf(connection?.dialect)))
+    if (isWrite && settings?.confirmDestructive === true) {
+      const ok = await askConfirm(parts.length > 1 ? t("即将顺序执行 {p1} 条语句（含写语句），可能修改或删除数据。", { p1: parts.length }) : t("即将执行写语句，可能修改或删除数据。"), body)
+      if (!ok) return
+    }
+    if (parts.length > 1) {
+      await executeScript(parts)
+      return
+    }
+    setMultiNote('')
+    setHistory(pushHistory('sql', body))
+    lastRun.current = null
+    // The splitter is what drops the trailing `;`: JDBC parses the text itself and
+    // Oracle answers a terminator with ORA-00933, so send the split statement, not
+    // the editor text. A single statement still goes through `execute` for paging.
+    await execute({ statement: parts[0] ?? body, page: 0, size: pageSize, allowWrite: isWrite })
+    if (lastRun.current !== null) setHistory(annotateHistory('sql', body, lastRun.current))
+  }
+
+  const run = async (): Promise<void> => {
+    const area = inputRef.current
+    const picked = area === null ? { statement, selected: false } : pickStatement(statement, area.selectionStart, area.selectionEnd)
+    setSelectedRun(picked.selected)
+    await runText(picked.statement)
+  }
+
+  /** Ctrl/⌘ + Shift + Enter: run only the statement the caret is in. */
+  /** Reindenting keeps the caret near where it was instead of throwing it to the end. */
+  const applyFormat = useCallback((): void => {
+    const next = formatSql(statement, sqlDialectOf(connection?.dialect))
+    if (next === statement) return
+    const offset = Math.min(caretPos, next.length)
+    setSelectedRun(false)
+    setStatement(next)
+    setCaretPos(offset)
+    const area = inputRef.current
+    if (area === null) return
+    setTimeout(() => {
+      area.focus()
+      area.setSelectionRange(offset, offset)
+    }, 0)
+  }, [caretPos, statement, connection?.dialect])
+
+  const runCaret = async (): Promise<void> => {
+    const area = inputRef.current
+    const found = statementAtCaret(
+      statement,
+      area?.selectionStart ?? caretPos,
+      sqlDialectOf(connection?.dialect),
+    )
+    if (found.statement === '') return
+    setSelectedRun(false)
+    await runText(found.statement)
+  }
+
+  const retryLast = (): void => {
+    const retry = failure?.retry
+    if (retry === undefined) return
+    setFailure(null)
+    retry()
+  }
+
+  /** 开始 / 提交 / 回滚事务；驱动层切换 auto-commit，Oracle 也适用。 */
+  // Connection id whose transaction is still open and needs a rollback on unmount/switch.
+  const txOpenRef = useRef('')
+  useEffect(
+    () => () => {
+      const id = txOpenRef.current
+      if (id === '') return
+      txOpenRef.current = ''
+      void api.tx(id, 'rollback').catch(() => undefined)
+    },
+    [selectedId],
+  )
+
+  const runTx = async (action: TxAction): Promise<void> => {
+    if (isRedis) return
+    if (selectedId === '' || txBusy) return
+    setTxBusy(true)
+    setFailure(null)
+    try {
+      if (action === 'start') {
+        // Starting a transaction is idempotent and, like a query, may need
+        // to open a cold connection first.
+        await withConnection(selectedId, () => api.tx(selectedId, action))
+        txOpenRef.current = selectedId
+        setTx('open')
+        setTxNote(t("事务已开始，提交前可回滚"))
+      } else {
+        // commit/rollback finalize an EXISTING transaction. Retrying them
+        // after a reconnect would act on a fresh session with no active
+        // transaction — reporting success while uncommitted work was lost
+        // with the old session. Never reconnect-retry these actions.
+        try {
+          await api.tx(selectedId, action)
+        } catch (error) {
+          if (error instanceof ApiError && error.code === 'not-connected') {
+            txOpenRef.current = ''
+            setTx('idle')
+            setFailure({ message: t("连接已断开，事务可能已丢失"), detail: t("未提交更改可能已丢失，请检查数据后重试。") })
+            return
+          }
+          throw error
+        }
+        txOpenRef.current = ''
+        setTx('idle')
+        setTxNote(action === 'commit' ? t("事务已提交") : t("事务已回滚"))
+      }
+      setPlan(null)
+      setResult(null)
+      setBase('')
+    } catch (error) {
+      setFailure(failureText(error))
+    } finally {
+      setTxBusy(false)
+    }
+  }
+
+  /** Show the execution plan of the current (or selected) statement without running it. */
+  const explainPlan = async (): Promise<void> => {
+    const area = inputRef.current
+    const picked = area === null ? { statement, selected: false } : pickStatement(statement, area.selectionStart, area.selectionEnd)
+    const text = picked.statement.trim()
+    if (text === '' || selectedId === '' || isRedis || running) return
+    const token = ++planToken.current
+    setPlanRunning(true)
+    setFailure(null)
+    setMultiNote('')
+    try {
+      const next = await api.explain(selectedId, text, schema === '' ? undefined : schema)
+      if (token !== planToken.current) return
+      if (plan === null) resultBeforePlan.current = result
+      setPlan(next)
+      setResult(next.plan ?? null)
+      setPage(0)
+      setBase('')
+      if (next.plan === undefined) {
+        setFailure({ message: next.warnings.join(t("；")) || t("没有返回执行计划"), detail: next.statements.join('\n') })
+      }
+    } catch (error) {
+      if (token !== planToken.current) return
+      setPlan(null)
+      setResult(resultBeforePlan.current)
+      resultBeforePlan.current = null
+      setFailure(failureText(error))
+    } finally {
+      if (token === planToken.current) setPlanRunning(false)
+    }
+  }
+
+  /** 结果区的两个快捷键：跳到筛选框、原地重跑（不刷新整页）。 */
+  const panelShortcuts = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>): void => {
+      if (shortcutHit(event, 'result.filter')) {
+        event.preventDefault()
+        filterRef.current?.focus()
+        return
+      }
+      if (shortcutHit(event, 'result.rerun')) {
+        event.preventDefault()
+        void run()
+      }
+    },
+    [run],
+  )
+
+  /** Ctrl/⌘ + ↑ recalls older statements, ↓ newer ones.
+   *  Execution reuses the shared console runner. */
+  const recallHistory = (delta: 1 | -1): void => {
+    if (history.length === 0) return
+    const current = recallRef.current
+    const next = Math.min(history.length - 1, Math.max(-1, current + delta))
+    if (next === current) return
+    if (current === -1) recallDraft.current = statement
+    recallRef.current = next
+    setStatement(next === -1 ? recallDraft.current : history[next]!.statement)
+  }
+
+  const pickHistory = useCallback((entry: HistoryEntry): void => {
+    setStatement(entry.statement)
+    setHistoryOpen(false)
+  }, [])
+
+  const pickCommandHistory = useCallback((entry: HistoryEntry): void => {
+    setCommand(entry.statement)
+    setHistoryOpen(false)
+  }, [])
+
+  const cancel = async (): Promise<void> => {
+    if (stmtRef.current === '') return
+    try {
+      await api.cancel(stmtRef.current)
+    } catch {
+      // Cancelling is best effort; the timeout still applies.
+    }
+  }
+
+  // Closing the tab should release the server thread instead of letting it run to the timeout.
+  useEffect(() => {
+    return () => {
+      void cancel()
+    }
+  }, [])
+
+  const goPage = (next: number): void => {
+    if (base === '') return
+    setPageFallback(false)
+    void execute({ statement: base, page: next, size: pageSize, allowWrite: false })
+  }
+
+  /**
+   * Load one page of Redis keys; `append` continues from the last cursor.
+   * `overrideType` lets the type picker rescan right away instead of waiting
+   * for the next render to pick the state up.
+   */
+  const loadKeys = useCallback(
+    async (append: boolean, overrideType?: string, overridePattern?: string): Promise<void> => {
+      if (selectedId === '') return
+      const token = runToken.current
+      const startedAt = Date.now()
+      setScanning(true)
+      setValueError(null)
+      const type = overrideType ?? scanType
+      const rawPattern = overridePattern ?? pattern
+      const patternText = rawPattern.trim() === '' ? '*' : rawPattern.trim()
+      try {
+        const cursor = append ? scanCursorRef.current : '0'
+        const next = await withConnection(selectedId, () =>
+          api.redisScan({
+            id: selectedId,
+            db: activeRedisDb,
+            cursor,
+            pattern: patternText,
+            ...(type === '' ? {} : { type }),
+          }),
+        )
+        if (token !== runToken.current) return
+        if (!redisDatabasesLoaded.current) {
+          const dbRequest = runToken.current
+          const dbSource = selectedId
+          void api.redisDatabases(dbSource)
+            .then((info) => {
+              if (dbRequest !== runToken.current) return
+              redisDatabasesLoaded.current = true
+              setRedisDatabases(info.databases)
+              // The remembered index can outlive the server that had that many
+              // databases; sending it would fail before the first scan.
+              if (info.databases > 0 && activeRedisDb >= info.databases) {
+                setRedisDb(0)
+                writeNumber(`${REDIS_DB_KEY_PREFIX}${dbSource}`, 0)
+              }
+            })
+            .catch(() => undefined)
+        }
+        scanCursorRef.current = next.cursor
+        setScanMs(Date.now() - startedAt)
+        if (!append) setScanQuery({ pattern: patternText, type })
+        setScan((previous) => {
+          if (!append || previous === null) return next
+          // SCAN may hand out the same key twice across cursor rounds, and the
+          // final round ends with cursor 0: keep what was already listed.
+          const seen = new Set(previous.keys.map((info) => info.key))
+          const fresh = next.keys.filter((info) => !seen.has(info.key))
+          return { ...next, keys: [...previous.keys, ...fresh] }
+        })
+      } catch (error) {
+        if (token !== runToken.current) return
+        setValueError(failureText(error))
+      } finally {
+        if (token === runToken.current) setScanning(false)
+      }
+    },
+    [activeRedisDb, pattern, scanType, selectedId],
+  )
+
+  /** Any queued request (SQL, command, scan, plan) belongs to the old source after a switch. */
+  const invalidateRun = useCallback((): void => {
+    runToken.current += 1
+    planToken.current += 1
+    schemaRequest.current += 1
+    setSchemas([])
+    // A Redis value refresh holds its own busy flag; its token-guarded finally
+    // is skipped after a switch, so reset it here like the other busy states.
+    setValueRefreshing(false)
+    // The old in-flight query still holds a runningRef slot until its finally
+    // runs; after a source switch that promise is voided by runToken, so free
+    // the slot now or the guard in execute/executeScript blocks the new source.
+    runningRef.current = 0
+    setRunning(false)
+    setPlanRunning(false)
+    setCommandRunning(false)
+    setScanning(false)
+    void cancel()
+  }, [])
+
+  const runCommand = async (): Promise<void> => {
+    await runCommandText(command.trim())
+  }
+
+  const runCommandText = async (text: string): Promise<void> => {
+    if (text === '' || selectedId === '') return
+    lastCommand.current = text
+    const isWrite = looksLikeRedisWrite(text)
+    if (isWrite && connection?.readOnly === true) {
+      setValueError({
+        message: t("这是一条只读连接，不能执行写命令"),
+        detail: t("把连接设置里的「只读」关掉，再执行要修改 Redis 数据的命令"),
+      })
+      return
+    }
+    if (isWrite && settings?.confirmDestructive === true) {
+      const ok = await askConfirm(t("即将执行会修改 Redis 数据的命令。"), text)
+      if (!ok) return
+    }
+    recallRef.current = -1
+    recallDraft.current = ''
+    setHistory(pushHistory('redis', text))
+    const token = runToken.current
+    setCommandRunning(true)
+    setValueError(null)
+    try {
+      const next = await withConnection(selectedId, () =>
+        api.redisCommand(selectedId, text, isWrite && connection?.readOnly !== true, activeRedisDb),
+      )
+      if (token !== runToken.current) return
+      setHistory(annotateHistory('redis', text, { elapsedMs: next.elapsedMs }))
+      setCommandResult(next)
+      if (isWrite) await loadKeys(false)
+    } catch (error) {
+      if (token !== runToken.current) return
+      setValueError(failureText(error))
+      setValueRetry(() => () => {
+        void runCommandText(text)
+      })
+    } finally {
+      if (token === runToken.current) setCommandRunning(false)
+    }
+  }
+
+  /** ↑ / ↓ in the command box walk the command history, ↓ past the newest returns to the draft. */
+  const recallCommand = (delta: 1 | -1): void => {
+    if (history.length === 0) return
+    const current = recallRef.current
+    const next = Math.min(history.length - 1, Math.max(-1, current + delta))
+    if (next === current) return
+    if (current === -1) recallDraft.current = command
+    recallRef.current = next
+    setCommand(next === -1 ? recallDraft.current : history[next]!.statement)
+  }
+
+  const selectKey = useCallback(
+    async (key: RedisKeyInfo): Promise<void> => {
+      setSelectedKey(key.key)
+      setValue(null)
+      setValueError(null)
+      if (selectedId === '') return
+      const token = runToken.current
+      try {
+        const next = await withConnection(selectedId, () => api.redisKey(selectedId, key.key, activeRedisDb))
+        if (token !== runToken.current) return
+        setValue(next)
+      } catch (error) {
+        if (token !== runToken.current) return
+        setValueError(failureText(error))
+        setValueRetry(() => () => {
+          void selectKey(key)
+        })
+      }
+    },
+    [activeRedisDb, selectedId],
+  )
+
+  const [valueRefreshing, setValueRefreshing] = useState(false)
+  const resultFlash = useCopyFlash()
+  const statementFlash = useCopyFlash()
+  useEffect(() => {
+    resultFlash.reset()
+  }, [commandResult, resultFlash.reset])
+
+  /** Copy the selection, or the statement under the caret when nothing is selected. */
+  const copyStatement = (): void => {
+    const area = inputRef.current
+    const picked =
+      area === null || area.selectionStart === area.selectionEnd
+        ? statementAtCaret(
+            statement,
+            area?.selectionStart ?? caretPos,
+            sqlDialectOf(connection?.dialect),
+          ).statement
+        : statement.slice(Math.min(area.selectionStart, area.selectionEnd), Math.max(area.selectionStart, area.selectionEnd))
+    if (picked.trim() === '') return
+    void copyText(picked).then((ok) => {
+      statementFlash.flash(ok)
+    })
+  }
+
+  /** Re-read the selected key so a TTL countdown or a changed payload can be picked up. */
+  const refreshValue = useCallback(async (): Promise<void> => {
+    if (selectedId === '' || selectedKey === '') return
+    const token = runToken.current
+    setValueRefreshing(true)
+    try {
+      const next = await withConnection(selectedId, () => api.redisKey(selectedId, selectedKey, activeRedisDb))
+      if (token !== runToken.current) return
+      setValue(next)
+      // The value carries a fresh TTL: keep the key row in step so the list
+      // does not show "永久" for a key that just got an expiry.
+      setScan((previous) => {
+        if (previous === null) return previous
+        const index = previous.keys.findIndex((info) => info.key === next.key)
+        if (index < 0) return previous
+        const keys = previous.keys.slice()
+        const current = keys[index]
+        if (current === undefined) return previous
+        keys[index] = { ...current, ttl: next.ttl, size: next.size ?? current.size }
+        return { ...previous, keys }
+      })
+      setValueError(null)
+    } catch (error) {
+      if (token !== runToken.current) return
+      setValueError(failureText(error))
+      setValueRetry(() => () => {
+        void refreshValue()
+      })
+    } finally {
+      if (token === runToken.current) setValueRefreshing(false)
+    }
+  }, [activeRedisDb, selectedId, selectedKey])
+
+  /** Stable prop for the memoised value panel: an inline arrow re-rendered it on every keystroke. */
+  const refreshValueClick = useCallback((): void => {
+    void refreshValue()
+  }, [refreshValue])
+
+  const visibleKeys = useMemo(
+    () => (scan === null ? [] : filterRedisKeys(scan.keys, { needle: keyFilter, ttlOnly })),
+    [keyFilter, scan, ttlOnly],
+  )
+
+  /** Stable for the memoised key rows: only a different key starts a new request. */
+  const pickKey = useCallback(
+    (key: RedisKeyInfo): void => {
+      void selectKey(key)
+    },
+    [selectKey],
+  )
+
+  // Switching data source resets both modes, so results never look like another source's.
+  useEffect(() => {
+    setResult(null)
+    // plan/resultBeforePlan outlive the grid: closing a plan restores the saved
+    // result, so both must be cleared on a source switch or the previous source's
+    // grid reappears when the next plan is closed.
+    setPlan(null)
+    resultBeforePlan.current = null
+    setScriptResults([])
+    setScriptIndex(0)
+    setRowFilter('')
+    setPageFallback(false)
+    setFailure(null)
+    // A statement handed over by a table tab is the reason this tab was opened.
+    if (seededStatement.current) seededStatement.current = false
+    else setStatement('')
+    setBase('')
+    setPage(0)
+    setScan(null)
+    setSelectedKey('')
+    setValue(null)
+    setValueError(null)
+    setCommandResult(null)
+    const fallbackSchema =
+      connection === undefined
+        ? ''
+        : connection.dialect === 'mysql' || connection.dialect === 'generic'
+          ? connection.database
+          : connection.user
+    // Per connection, so a schema picked once survives switching tabs around.
+    // Opening from a tree selection seeds that schema: it wins over the remembered
+    // one and becomes the remembered choice for this source.
+    const remembered =
+      selectedId === '' ? fallbackSchema : readText(`${SCHEMA_KEY_PREFIX}${selectedId}`, fallbackSchema)
+    const seeded = selectedId !== '' && selectedId === initialConnectionId ? initialSchema : undefined
+    if (seeded === undefined || seeded === '') {
+      setSchema(remembered)
+    } else {
+      setSchema(seeded)
+      writeText(`${SCHEMA_KEY_PREFIX}${selectedId}`, seeded)
+    }
+    setSchemas([])
+    // Do NOT reset redisDb here. The restore effect above (keyed on
+    // selectedId/isRedis) already resets it to the remembered db for the new
+    // source; clearing it in this same commit would win the batch and discard
+    // the restored value (remembered db silently lost on source adoption).
+    setRedisDatabases(null)
+    redisDatabasesLoaded.current = false
+    scanCursorRef.current = '0'
+    // Only a source switch resets the chosen schema; a background status refresh must keep it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId])
+
+  useEffect(() => {
+    if (selectedId === '' || !isRedis) return
+    setScan(null)
+    setSelectedKey('')
+    setValue(null)
+    setCommandResult(null)
+    scanCursorRef.current = '0'
+    void loadKeys(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, isRedis, activeRedisDb])
+
+  // Derived values and the column-reorder hooks must stay above the early
+  // returns below, otherwise the hook order changes once a data source loads.
+  // Keep the jump box in step with the arrows: both ways of moving share one page state.
+  useEffect(() => {
+    setPageDraft(String(page + 1))
+  }, [page])
+
+  /** Jump straight to a page the arrows would take a long time to reach. */
+  const jumpToPage = (): void => {
+    const wanted = Number.parseInt(pageDraft, 10)
+    if (!Number.isFinite(wanted) || wanted < 1 || wanted - 1 === page) {
+      setPageDraft(String(page + 1))
+      return
+    }
+    goPage(wanted - 1)
+  }
+
+  const offset = page * pageSize
+  const columns = result?.columns ?? EMPTY_COLUMNS
+  const rows = result?.rows ?? EMPTY_ROWS
+  // Sorting only reshapes the current page; a new query or page resets it.
+  const sorted = useMemo(() => sortRowsWithOrder(columns, rows, rowSort), [columns, rows, rowSort])
+  const visibleRows = sorted.rows
+  // The text filter is a view over the page: exports of "current page" follow it.
+  const rowHaystack = useMemo(() => rowHaystacks(visibleRows), [visibleRows])
+  const filteredIndexes = useMemo(
+    () => filterRowIndexesByHaystacks(rowHaystack, rowFilter),
+    [rowHaystack, rowFilter],
+  )
+  const filteredRows = useMemo(() => filteredIndexes.map((index) => visibleRows[index] as Row), [filteredIndexes, visibleRows])
+  // A fresh array on every render re-renders the memoised grid on every keystroke.
+  const rowNumbers = useMemo(
+    () => filteredIndexes.map((index) => offset + (sorted.order[index] ?? index) + 1),
+    [filteredIndexes, offset, sorted.order],
+  )
+
+  /** `EXPLAIN FORMAT=TREE` style plans: one text column, rendered as preformatted text. */
+  const planText = useMemo(() => planTextOf(plan?.plan), [plan])
+  /** Tree plans copy as-is; tabular plans copy as TSV so the grid is not lost. */
+  const planCopyText = useMemo(() => {
+    if (planText !== null) return planText
+    const table = plan?.plan
+    if (table === null || table === undefined || table.rows.length === 0) return null
+    return toTsv(table.columns, table.rows)
+  }, [plan, planText])
+  const displayColumns = useMemo(() => orderColumns(columns, columnOrder), [columns, columnOrder])
+  const displayRows = useMemo(() => orderRows(filteredRows, columnOrder), [filteredRows, columnOrder])
+  // Hiding is display-only: positions map back into the displayed columns, so
+  // reordering and row copying keep addressing the full result.
+  const hiddenView = useMemo(
+    () => hideColumns(displayColumns, displayRows, hiddenColumns, columns),
+    [columns, displayColumns, displayRows, hiddenColumns],
+  )
+  const shownColumns = hiddenView.columns
+  const shownRows = hiddenView.rows
+  shownRowsRef.current = shownRows
+
+  // The grid only sees visible columns; move saved widths for hidden ones here
+  // when the visible headers are reordered.
+  const previousFullColumns = useRef(displayColumns)
+  useEffect(() => {
+    const previous = previousFullColumns.current
+    previousFullColumns.current = displayColumns
+    if (shownColumns.length < displayColumns.length) {
+      moveWidthsForColumns(previous, displayColumns, 'console:sql')
+    }
+  }, [displayColumns, shownColumns.length])
+
+  // A new page/filter/sort shows different rows, so old checkboxes no longer point at them.
+  useEffect(() => {
+    setSelectedRows(new Set())
+    selectionAnchor.current = null
+  }, [result, page, pageSize, rowFilter, rowSort])
+  const hiddenCount = displayColumns.length - shownColumns.length
+  const signature = columnSignature(columns)
+  useEffect(() => {
+    // Only a different result shape invalidates the column order; re-running
+    // the same query returns a new columns array but the user's order still fits.
+    setColumnOrder(null)
+  }, [signature])
+  useEffect(() => {
+    // The first render has no columns yet; pruning then would erase the
+    // remembered hidden set before the result arrives, so keep it until the
+    // grid actually has a column list to prune against.
+    setHiddenColumns((current) => (columns.length === 0 ? current : pruneHidden(current, columns)))
+  }, [signature, columns])
+  useEffect(() => {
+    writeHidden('console:sql', hiddenColumns)
+  }, [hiddenColumns])
+  const columnMenu = useCallback((column: ColumnInfo): ColumnMenuItem[] => {
+    const index = columns.findIndex((item) => item === column)
+    const hiddenId = index >= 0 ? hiddenColumnId(columns, index) : column.name
+    const active =
+      rowSort?.column === column.name && (rowSort.index === undefined || rowSort.index === index)
+        ? rowSort.direction
+        : null
+    const binary =
+      isBinaryType(column.typeName, connection?.dialect) ||
+      (index >= 0 && filteredRows.some((row) => isBinaryCell(column, row[index] ?? null, connection?.dialect)))
+    return [
+      { label: t("按此列升序"), disabled: active === 'asc', run: () => setRowSort({ column: column.name, index, direction: 'asc' }) },
+      { label: t("按此列降序"), disabled: active === 'desc', run: () => setRowSort({ column: column.name, index, direction: 'desc' }) },
+      { label: t("清除排序"), disabled: rowSort === null, run: () => setRowSort(null) },
+      { label: t("复制列名「{p1}」", { p1: column.name }), run: () => void copyText(column.name).then(noteCopied(t("列名"))) },
+      {
+        label: t("复制本列值（{p1} 行）", { p1: filteredRows.length }),
+        disabled: filteredRows.length === 0 || index < 0,
+        run: () => void copyText(columnValues(filteredRows, index)).then(noteCopied(t("本列值"))),
+      },
+      {
+        label: binary ? t("复制为 IN 列表（二进制列无法匹配）") : t("复制为 IN 列表"),
+        disabled: filteredRows.length === 0 || index < 0 || binary,
+        run: () => void copyText(inListOf(connection?.dialect ?? 'mysql', filteredRows, index, column)).then(noteCopied(t("IN 列表"))),
+      },
+      {
+        label: t("复制本列（逗号分隔）"),
+        disabled: filteredRows.length === 0 || index < 0,
+        run: () => void copyText(commaValues(filteredRows, index)).then(noteCopied(t("逗号分隔"))),
+      },
+      {
+        label: t("复制全部列名"),
+        disabled: displayColumns.length === 0,
+        run: () => void copyText(columnNames(connection?.dialect ?? 'mysql', displayColumns)).then(noteCopied(t("全部列名"))),
+      },
+      {
+        label: t("复制查询语句（{p1} 列）", { p1: displayColumns.length }),
+        disabled: displayColumns.length === 0 || tableTarget() === null,
+        run: () => {
+          const target = tableTarget()
+          if (target === null) return
+          void copyText(selectColumnsSql(connection?.dialect ?? 'mysql', target.schema, target.table, displayColumns)).then(noteCopied(t("查询语句")))
+        },
+      },
+      {
+        label: t("隐藏列「{name}」", { name: column.name }),
+        disabled: shownColumns.length <= 1,
+        run: () => setHiddenColumns((current) => toggleHidden(current, hiddenId)),
+      },
+      {
+        label: t("按此列分组计数"),
+        disabled: tableTarget() === null,
+        run: () => {
+          const target = tableTarget()
+          if (target === null) return
+          setStatement(groupCountSql(connection?.dialect ?? 'mysql', target.schema, target.table, column))
+          setSelectedRun(false)
+          setCaretPos(0)
+          inputRef.current?.focus()
+        },
+      },
+      {
+        label: t("只看这一列"),
+        disabled: displayColumns.length <= 1,
+        run: () => setHiddenColumns(onlyColumn(displayColumns, hiddenId, columns)),
+      },
+      {
+        label: hiddenCount === 0 ? t("显示全部列") : t("显示全部列（已隐藏 {p1} 列）", { p1: hiddenCount }),
+        disabled: hiddenCount === 0,
+        run: () => setHiddenColumns(null),
+      },
+    ]
+  }, [columns, displayColumns, filteredRows, hiddenCount, rowSort, shownColumns.length])
+
+  /** Stable grid callbacks so typing in the editor does not re-render the whole result grid. */
+  const gridSort = useCallback(
+    (column: ColumnInfo, index: number): void => {
+      // The grid only knows display indexes; object identity still points at the
+      // original result column when headers are reordered or hidden.
+      const source = columns.findIndex((item) => item === column)
+      setRowSort((current) => nextRowSort(current, column.name, source >= 0 ? source : index))
+    },
+    [columns],
+  )
+  const gridReorder = useCallback(
+    (from: number, to: number): void => {
+      // The grid reorders the columns it renders; translate back to display slots.
+      const positions = hiddenView.positions
+      const source = positions[from] ?? from
+      const target = positions[to] ?? to
+      setColumnOrder((current) => moveColumn(current ?? identityOrder(displayColumns.length), source, target))
+    },
+    [displayColumns.length, hiddenView.positions],
+  )
+  const gridCellMenu = useCallback(
+    (cell: CellMenuTarget): ColumnMenuItem[] => {
+      const binary = isBinaryCell(cell.column, cell.value, connection?.dialect)
+      return [
+      { label: t("查看完整值"), run: () => setCellView(cellValueView(cell.column.name, cell.value)) },
+      // Filter matches the raw displayed text (rowfilter.ts uses formatCell),
+      // NOT the clipboard text, which prefixes =+-@ values with an anti-injection
+      // apostrophe — filtering on that would match zero rows and look like data loss.
+      { label: t("用该值筛选当前页"), run: () => setRowFilter(formatCell(cell.value)) },
+      { label: t("复制单元格值"), run: () => void copyText(cellCopyText(cell.value)).then(noteCopied(t("单元格值"))) },
+      {
+        label: t("复制 INSERT 语句"),
+        disabled: tableTarget() === null,
+        run: () => {
+          const target = tableTarget()
+          if (target === null) return
+          const full = displayRows[cell.rowIndex] ?? cell.row
+          void copyText(
+            insertStatement(connection?.dialect ?? 'mysql', target.schema, target.table, displayColumns, full),
+          ).then(noteCopied('INSERT'))
+        },
+      },
+      {
+        label: binary ? t("复制 WHERE 条件（二进制值无法匹配）") : t("复制 WHERE 条件"),
+        disabled: binary,
+        run: () => void copyText(`WHERE ${cellWhere(connection?.dialect ?? 'mysql', cell.column, cell.value)}`).then(noteCopied(t("WHERE 条件"))),
+      },
+      {
+        label: t("复制整行（{p1} 列，制表符分隔）", { p1: displayColumns.length }),
+        run: () => void copyText(rowToTsv(displayColumns, displayRows[cell.rowIndex] ?? cell.row)).then(noteCopied(t("整行"))),
+      },
+    ]
+    },
+    [base, connection?.dialect, displayColumns, displayRows, schema, sourceSql],
+  )
+  const gridCellOpen = useCallback((column: ColumnInfo, value: CellValue): void => {
+    setCellView(cellValueView(column.name, value))
+  }, [])
+
+  /**
+   * Table targets are read many times per render (menu labels, disabled flags,
+   * export names), so parse each statement once instead of per call site.
+   */
+  const resolveTarget = useCallback(
+    (text: string): { schema: string; table: string } | null => {
+      const parsed = tableFromStatement(text, sqlDialectOf(connection?.dialect))
+      if (parsed === null) return null
+      return parsed.schema === '' ? { schema: schema !== '' ? schema : defaultSchema, table: parsed.table } : parsed
+    },
+    [connection?.dialect, defaultSchema, schema],
+  )
+  const executedTarget = useMemo(
+    () => resolveTarget(sourceSql !== '' ? sourceSql : base),
+    [base, resolveTarget, sourceSql],
+  )
+  const editedTarget = useMemo(() => resolveTarget(statement), [resolveTarget, statement])
+
+  if (loadError !== '') {
+    return (
+      <div className="dshdb-qtab">
+        <Banner tone="error">{loadError}</Banner>
+      </div>
+    )
+  }
+
+  if (connections.length === 0) {
+    return (
+      <div className="dshdb-qtab">
+        <EmptyState
+          icon={<DatabaseIcon size={22} />}
+          title={t("还没有数据源")}
+          description={t("先在「数据库」标签页中新增数据源，再回来执行查询。")}
+        />
+      </div>
+    )
+  }
+
+  /** The table the console statement targets, for INSERT export. */
+  const tableTarget = (): { schema: string; table: string } | null => executedTarget
+  /** The table the editor points at right now, for the "open table" button. */
+  const editorTarget = (): { schema: string; table: string } | null => editedTarget
+  /**
+   * The tree knows whether an object is a view; here we only have the table name,
+   * so ask the cached object list before opening the tab with the right kind.
+   */
+  const openEditorTable = async (): Promise<void> => {
+    const target = editorTarget()
+    if (target === null || selectedId === '') return
+    let kind: 'table' | 'view' = 'table'
+    try {
+      const listed = await api.objects(selectedId, target.schema)
+      if (listed.objects.some((object) => object.name === target.table && object.kind === 'view')) kind = 'view'
+    } catch {
+      // The tab still opens; only the DDL button falls back to table semantics.
+    }
+    openTableTab({ connectionId: selectedId, schema: target.schema, table: target.table, kind })
+  }
+  const noTableNote = (): void => {
+    setExportNote(t("当前语句没有目标表，无法导出 SQL"))
+    setTimeout(() => setExportNote(''), 5000)
+  }
+  /** Expand any bridge-capped cells before they reach the export renderer. */
+  const expandRows = (cols: ColumnInfo[], rows: Row[]): Promise<Row[]> =>
+    expandTruncatedRows(cols, rows, (column, text) => api.cellText(column, text))
+
+  /** Save the rows the grid is showing; the console keeps no cursor, so only the page. */
+  const exportPage = async (format: ExportFormat): Promise<void> => {
+    setExportOpen(false)
+    if (displayRows.length === 0) return
+    const target = format === 'sql' ? tableTarget() : null
+    if (format === 'sql' && target === null) {
+      noTableNote()
+      return
+    }
+    const payload = renderExport(format, {
+      dialect: connection?.dialect ?? 'mysql',
+      schema: target?.schema ?? '',
+      table: target?.table ?? 'console',
+      columns: displayColumns,
+      rows: await expandRows(displayColumns, displayRows),
+    })
+    downloadText(exportFilename(target?.schema ?? '', target?.table ?? 'console', format), payload.mime, payload.text)
+    setExportNote(t("{p1} 已导出 {p2} 行", { p1: format.toUpperCase(), p2: displayRows.length }))
+    setTimeout(() => setExportNote(''), 5000)
+  }
+  /** Save only the checked rows of the current page. */
+  const exportSelected = async (format: ExportFormat): Promise<void> => {
+    setExportOpen(false)
+    // Hidden columns stay in exports; only the grid omits them. Rows keep
+    // their positions, so the selection indexes map straight onto displayRows.
+    const picked = displayRows.filter((_, index) => selectedRows.has(index))
+    if (picked.length === 0) return
+    const target = format === 'sql' ? tableTarget() : null
+    if (format === 'sql' && target === null) {
+      noTableNote()
+      return
+    }
+    const payload = renderExport(format, {
+      dialect: connection?.dialect ?? 'mysql',
+      schema: target?.schema ?? '',
+      table: target?.table ?? 'console',
+      columns: displayColumns,
+      rows: await expandRows(displayColumns, picked),
+    })
+    downloadText(exportFilename(target?.schema ?? '', target?.table ?? 'console', format), payload.mime, payload.text)
+    setExportNote(t("{p1} 已导出 {p2} 行", { p1: format.toUpperCase(), p2: picked.length }))
+    setTimeout(() => setExportNote(''), 5000)
+    setSelectedRows(new Set())
+  }
+  /** Export every row of the paged statement, not just the current page. */
+  const exportAll = async (format: ExportFormat): Promise<void> => {
+    setExportOpen(false)
+    if (base === '' || selectedId === '' || exporting) return
+    const target = format === 'sql' ? tableTarget() : null
+    if (format === 'sql' && target === null) {
+      noTableNote()
+      return
+    }
+    setExporting(true)
+    setFailure(null)
+    exportCancelled.current = false
+    try {
+      const collected = await collectRows({
+        limit: EXPORT_LIMIT,
+        batch: EXPORT_BATCH,
+        cancelled: () => exportCancelled.current,
+        onProgress: (count) => setExportNote(t("{p1} 正在取 {p2} 行…", { p1: format.toUpperCase(), p2: formatCount(count) })),
+        fetch: async ({ page: sourcePage }) => {
+          const sqlText = wrapPage(connection?.dialect ?? 'mysql', base, EXPORT_BATCH, sourcePage)
+          const next = await queryWithRetry(
+            selectedId,
+            sqlText,
+            EXPORT_BATCH,
+            false,
+            `console-export-${Date.now().toString(36)}-${sourcePage}`,
+            schema,
+          )
+          return next.rows
+        },
+      })
+      if (exportCancelled.current) {
+        setExportNote(t("{p1} 导出已取消", { p1: format.toUpperCase() }))
+        setTimeout(() => setExportNote(''), 5000)
+        return
+      }
+      const data = orderRows(collected, columnOrder)
+      const cols = orderColumns(columns, columnOrder)
+      const payload = renderExport(format, {
+        dialect: connection?.dialect ?? 'mysql',
+        schema: target?.schema ?? '',
+        table: target?.table ?? 'console',
+        columns: cols,
+        rows: await expandRows(cols, data),
+      })
+      downloadText(exportFilename(target?.schema ?? '', target?.table ?? 'console', format), payload.mime, payload.text)
+      setExportNote(t("{p1} 已导出 {p2} 行", { p1: format.toUpperCase(), p2: data.length }))
+      setTimeout(() => setExportNote(''), 5000)
+    } catch (error) {
+      setFailure(failureText(error))
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  /** Every toolbar action in its default order; `actionOrder` applies the saved order. */
+  const toolbarActions: ConsoleToolbarAction[] = [
+    {
+      id: 'run',
+      label: t("执行"),
+      title: t("有选中内容时只执行选中部分"),
+      variant: 'primary',
+      loading: running,
+      onClick: () => void run(),
+    },
+    { id: 'cancel', label: t("取消"), disabled: !running, onClick: () => void cancel() },
+    {
+      id: 'history',
+      label: t("历史"),
+      expanded: historyOpen,
+      disabled: history.length === 0,
+      onClick: () => setHistoryOpen((open) => !open),
+    },
+    {
+      id: 'format',
+      label: t("格式化"),
+      title: t("整理关键字大小写与换行（{shortcut}）", { shortcut: shortcutLabel('console.format') }),
+      disabled: statement.trim() === '',
+      onClick: applyFormat,
+    },
+    {
+      id: 'import',
+      label: t("导入"),
+      title: t("从 .sql 文件读取脚本并插入到光标处（上限 {n} MB）", { n: String(MAX_SQL_IMPORT_BYTES / 1024 / 1024) }),
+      onClick: () => fileInputRef.current?.click(),
+    },
+    {
+      id: 'save',
+      label: t("保存"),
+      title: t("把编辑器里的 SQL 保存为 .sql 文件"),
+      disabled: statement.trim() === '',
+      onClick: saveSqlFile,
+    },
+    {
+      id: 'clear',
+      label: t("清空"),
+      title: t("清空编辑器里的 SQL（不影响已经拿到的结果）"),
+      disabled: statement === '',
+      onClick: () => {
+        setStatement('')
+        setSelectedRun(false)
+        setCaretPos(0)
+        inputRef.current?.focus()
+      },
+    },
+    {
+      id: 'copy',
+      label: t("复制 SQL"),
+      visibleLabel: statementFlash.copied ? t("已复制") : t("复制 SQL"),
+      title: t("复制选中的 SQL；没有选中时复制光标所在的那条"),
+      disabled: statement.trim() === '',
+      onClick: copyStatement,
+    },
+    {
+      id: 'explain',
+      label: t("执行计划"),
+      title: t("查看当前语句的执行计划（不会真正执行语句）"),
+      loading: planRunning,
+      disabled: statement.trim() === '' || running,
+      onClick: () => void explainPlan(),
+    },
+    {
+      id: 'openTable',
+      label: t("打开数据表"),
+      title: t("在新标签页打开编辑器里这条语句查询的表"),
+      disabled: editorTarget() === null || selectedId === '',
+      onClick: () => void openEditorTable(),
+    },
+    {
+      id: 'txStart',
+      label: t("事务"),
+      title: t("发送 BEGIN，开启手动事务"),
+      disabled: txButtonDisabled(tx, 'start') || txBusy || selectedId === '',
+      onClick: () => void runTx('start'),
+    },
+    {
+      id: 'txCommit',
+      label: t("提交"),
+      title: t("提交当前事务"),
+      disabled: txButtonDisabled(tx, 'commit') || txBusy,
+      onClick: () => void runTx('commit'),
+    },
+    {
+      id: 'txRollback',
+      label: t("回滚"),
+      title: t("回滚当前事务"),
+      disabled: txButtonDisabled(tx, 'rollback') || txBusy,
+      onClick: () => void runTx('rollback'),
+    },
+    {
+      id: 'export',
+      label: t("导出"),
+      ariaLabel: t("导出结果"),
+      title: exporting ? t("正在导出…") : t("导出结果"),
+      disabled: running || exporting || rows.length === 0,
+      onClick: () => setExportOpen((open) => !open),
+    },
+  ]
+  const actionById = new Map(toolbarActions.map((action) => [action.id, action]))
+  const orderedActions = actionOrder.flatMap((id) => {
+    const action = actionById.get(id)
+    return action === undefined ? [] : [action]
+  })
+  const visibleActionCount = Math.min(visibleActions, orderedActions.length)
+  const hiddenActions = orderedActions.slice(visibleActionCount)
+  const exportHidden = orderedActions.findIndex((action) => action.id === 'export') >= visibleActionCount
+
+  const renderToolbarButton = (action: ConsoleToolbarAction): ReactElement => (
+    <Button
+      size="sm"
+      variant={action.variant ?? 'ghost'}
+      icon={consoleActionIcon(action.id)}
+      title={action.title}
+      aria-label={action.ariaLabel}
+      loading={action.loading === true}
+      disabled={action.disabled === true}
+      aria-expanded={action.expanded}
+      onClick={action.onClick}
+    >
+      {action.visibleLabel ?? action.label}
+    </Button>
+  )
+
+  /** Copy the checked rows in the same formats the page copies offer. */
+  const copySelected = async (format: 'csv' | 'tsv' | 'json' | 'md' | 'sql'): Promise<void> => {
+    const picked = displayRows.filter((_, index) => selectedRows.has(index))
+    if (picked.length === 0) return
+    const target = format === 'sql' ? tableTarget() : null
+    if (format === 'sql' && target === null) {
+      noTableNote()
+      return
+    }
+    // Bridge-capped cells must be expanded before they reach the clipboard,
+    // otherwise the copied text carries the `…<truncated>` marker.
+    const expanded = await expandRows(displayColumns, picked)
+    const text =
+      format === 'csv'
+        ? toCsv(displayColumns, expanded)
+        : format === 'tsv'
+          ? toTsv(displayColumns, expanded)
+          : format === 'json'
+            ? toJson(displayColumns, expanded)
+            : format === 'md'
+              ? toMarkdown(displayColumns, expanded)
+              : insertStatements(
+                  connection?.dialect ?? 'mysql',
+                  target!.schema,
+                  target!.table,
+                  displayColumns,
+                  expanded,
+                )
+    void copyText(text).then(noteCopied(format === 'md' ? 'Markdown' : format.toUpperCase()))
+  }
+
+  /** The export formats, grouped so the menu stays short. */
+  const renderExportMenu = (): ReactElement => {
+    const groups: MenuGroupSpec[] = [
+      {
+        id: 'page',
+        label: t("导出当前页"),
+        leaves: [
+          { id: 'page-csv', label: t("当前页 CSV（{p1} 行）", { p1: filteredRows.length }), disabled: filteredRows.length === 0, onSelect: () => void exportPage('csv') },
+          { id: 'page-json', label: t("当前页 JSON（{p1} 行）", { p1: filteredRows.length }), disabled: filteredRows.length === 0, onSelect: () => void exportPage('json') },
+          { id: 'page-sql', label: t("当前页 SQL（{p1} 行）", { p1: filteredRows.length }), disabled: filteredRows.length === 0, onSelect: () => void exportPage('sql') },
+          { id: 'page-md', label: t("当前页 Markdown（{p1} 行）", { p1: filteredRows.length }), disabled: filteredRows.length === 0, onSelect: () => void exportPage('md') },
+        ],
+      },
+      ...(selectedRows.size > 0
+        ? [
+            {
+              id: 'selected',
+              label: t("导出已选"),
+              leaves: [
+                { id: 'selected-csv', label: t("已选 CSV（{p1} 行）", { p1: selectedRows.size }), onSelect: () => void exportSelected('csv') },
+                { id: 'selected-json', label: t("已选 JSON（{p1} 行）", { p1: selectedRows.size }), onSelect: () => void exportSelected('json') },
+                { id: 'selected-sql', label: t("已选 SQL（{p1} 行）", { p1: selectedRows.size }), onSelect: () => void exportSelected('sql') },
+                { id: 'selected-md', label: t("已选 Markdown（{p1} 行）", { p1: selectedRows.size }), onSelect: () => void exportSelected('md') },
+              ],
+            },
+          ]
+        : []),
+      {
+        id: 'copy-page',
+        label: t("复制当前页"),
+        leaves: [
+          { id: 'copy-page-md', label: t("复制当前页 Markdown"), disabled: filteredRows.length === 0, onSelect: () => void expandRows(displayColumns, displayRows).then((expanded) => copyText(toMarkdown(displayColumns, expanded))).then(noteCopied('Markdown')) },
+          { id: 'copy-page-csv', label: t("复制当前页 CSV"), disabled: filteredRows.length === 0, onSelect: () => void expandRows(displayColumns, displayRows).then((expanded) => copyText(toCsv(displayColumns, expanded))).then(noteCopied('CSV')) },
+          { id: 'copy-page-tsv', label: t("复制当前页 TSV"), disabled: filteredRows.length === 0, onSelect: () => void expandRows(displayColumns, displayRows).then((expanded) => copyText(toTsv(displayColumns, expanded))).then(noteCopied('TSV')) },
+          { id: 'copy-page-json', label: t("复制当前页 JSON"), disabled: filteredRows.length === 0, onSelect: () => void expandRows(displayColumns, displayRows).then((expanded) => copyText(toJson(displayColumns, expanded))).then(noteCopied('JSON')) },
+          {
+            id: 'copy-page-sql',
+            label: t("复制当前页 SQL"),
+            disabled: filteredRows.length === 0 || tableTarget() === null,
+            onSelect: () => {
+              const target = tableTarget()
+              if (target === null) return
+              void expandRows(displayColumns, displayRows)
+                .then((expanded) => copyText(insertStatements(connection?.dialect ?? 'mysql', target.schema, target.table, displayColumns, expanded)))
+                .then(noteCopied('SQL'))
+            },
+          },
+        ],
+      },
+      ...(selectedRows.size > 0
+        ? [
+            {
+              id: 'copy-selected',
+              label: t("复制已选"),
+              leaves: [
+                { id: 'copy-selected-md', label: t("复制已选 Markdown"), onSelect: () => copySelected('md') },
+                { id: 'copy-selected-csv', label: t("复制已选 CSV"), onSelect: () => copySelected('csv') },
+                { id: 'copy-selected-tsv', label: t("复制已选 TSV"), onSelect: () => copySelected('tsv') },
+                { id: 'copy-selected-json', label: t("复制已选 JSON"), onSelect: () => copySelected('json') },
+                { id: 'copy-selected-sql', label: t("复制已选 SQL"), onSelect: () => copySelected('sql') },
+              ],
+            },
+          ]
+        : []),
+      ...(base !== ''
+        ? [
+            {
+              id: 'all',
+              label: t("导出全部"),
+              leaves: [
+                { id: 'all-csv', label: t("全部 CSV（最多 {p1} 行）", { p1: EXPORT_LIMIT }), disabled: exporting, onSelect: () => void exportAll('csv') },
+                { id: 'all-json', label: t("全部 JSON（最多 {p1} 行）", { p1: EXPORT_LIMIT }), disabled: exporting, onSelect: () => void exportAll('json') },
+                { id: 'all-sql', label: t("全部 SQL（最多 {p1} 行）", { p1: EXPORT_LIMIT }), disabled: exporting, onSelect: () => void exportAll('sql') },
+                { id: 'all-md', label: t("全部 Markdown（最多 {p1} 行）", { p1: EXPORT_LIMIT }), disabled: exporting, onSelect: () => void exportAll('md') },
+              ],
+            },
+          ]
+        : []),
+    ]
+    return <MenuGroupList groups={groups} onClose={() => setExportOpen(false)} />
+  }
+
+  const allRows = pageSize === ALL_PAGE_SIZE
+  const hasPrevious = page > 0
+  const hasNext = !allRows && result !== null && rows.length >= pageSize
+  const rangeStart = rows.length === 0 ? 0 : offset + 1
+  const rangeEnd = offset + rows.length
+
+  return (
+    <div className="dshdb-qtab" onKeyDown={panelShortcuts}>
+      <div className="dshdb-qbar">
+        <SearchSelect
+          label={t("数据源")}
+          title={t("控制台执行 SQL 的连接")}
+          className="dshdb-console-select"
+          value={selectedId}
+          onChange={(next) => {
+            // Drop whatever the old source is still running; its result is not this source's.
+            invalidateRun()
+            if (tx === 'open' && selectedId !== '') {
+              void api.tx(selectedId, 'rollback').catch(() => undefined)
+            }
+            setTx('idle')
+            setTxNote('')
+            setSelectedId(next)
+          }}
+          options={connections.map((item) => ({
+            value: item.id,
+            label: t("{p1} · {p2}{p3}", { p1: item.name, p2: item.dialect, p3: item.readOnly ? t(" · 只读") : '' }),
+          }))}
+        />
+        {connection === undefined ? null : isRedis ? (
+          <select
+            className="dshdb-select dshdb-select-inline dshdb-console-select"
+            aria-label={t("Redis 逻辑库")}
+            title={t("控制台扫描键和执行命令所用的逻辑库")}
+            value={activeRedisDb}
+            onChange={(event) => {
+              invalidateRun()
+              const next = Number(event.target.value)
+              setRedisDb(next)
+              writeNumber(`${REDIS_DB_KEY_PREFIX}${selectedId}`, next)
+            }}
+          >
+            {Array.from({ length: Math.max(1, redisDatabases ?? 16) }, (_, index) => (
+              <option key={index} value={index}>
+                db{index}
+                {index === connection.redisDb ? t("（默认）") : ''}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <SearchSelect
+            label={t("数据库")}
+            title={t("控制台执行的默认数据库/Schema；选了它就不用给表名加库名前缀")}
+            className="dshdb-console-select"
+            // An empty schema means "whatever the connection logs in as"; show
+            // the default entry as the current choice instead of a blank trigger.
+            value={schema === '' ? defaultSchema : schema}
+            onChange={(next) => {
+              invalidateRun()
+              setSchema(next)
+              writeText(`${SCHEMA_KEY_PREFIX}${selectedId}`, next)
+              // invalidateRun() clears schemas (and bumps schemaRequest) to avoid
+              // stale results across a data-source switch, but a DB/Schema change
+              // keeps selectedId, so nothing would reload the list. Re-fetch it
+              // explicitly or the dropdown collapses to just the current entry.
+              void loadSchemaList(selectedId)
+            }}
+            options={[
+              { value: defaultSchema, label: defaultSchema === '' ? t("默认") : t("默认（{p1}）", { p1: defaultSchema }) },
+              ...(schema !== '' && schema !== defaultSchema && !schemas.some((item) => item.name === schema)
+                ? // A schema carried over from the tree shows before the list arrives,
+                  // and keeps the picker honest if the server no longer reports it.
+                  [{ value: schema, label: schema }]
+                : []),
+              ...schemas
+                .filter((item) => item.name !== defaultSchema)
+                .map((item) => ({
+                  value: item.name,
+                  label: `${item.name}${item.system === true ? t("（系统）") : ''}`,
+                })),
+            ]}
+          />
+        )}
+        <span className="dshdb-qbar-spacer" />
+        {running || scanning || commandRunning ? <Loading bare /> : null}
+        {result !== null && !running ? <span className="dshdb-qmeta">{formatMs(result.elapsedMs)}</span> : null}
+      </div>
+
+      {isRedis ? (
+        <>
+          {historyOpen ? (
+            <HistoryPanel
+              entries={history}
+              pins={pins}
+              onPick={pickCommandHistory}
+              onTogglePin={toggleStatementPin}
+              onClear={clearCommandHistory}
+            />
+          ) : null}
+          <div className="dshdb-qfilter">
+            <span className="dshdb-qfilter-label">MATCH</span>
+            <input
+              className="dshdb-input dshdb-qfilter-input dshdb-pattern-input"
+              aria-label={t("键模式")}
+              title={t("服务器端 glob 匹配（* ? []），按 Enter 重新扫描")}
+              placeholder={t("键模式，例如 shop:*")}
+              value={pattern}
+              spellCheck={false}
+              onChange={(event) => setPattern(event.target.value)}
+              onKeyDown={(event) => {
+                if (composing(event)) return
+                if (event.key === 'Enter') void loadKeys(false)
+              }}
+            />
+            {pattern.trim() === '' || pattern.trim() === '*' ? null : (
+              <button
+                type="button"
+                className="dshdb-row-action"
+                title={t("清空键模式")}
+                aria-label={t("清空键模式")}
+                onClick={() => {
+                  setPattern('*')
+                  scanCursorRef.current = '0'
+                  void loadKeys(false, undefined, '*')
+                }}
+              >
+                ×
+              </button>
+            )}
+            <label className="dshdb-qmeta" title={t("只列出设置了过期时间的键")}>
+              <input
+                type="checkbox"
+                aria-label={t("只看有 TTL")}
+                checked={ttlOnly}
+                onChange={(event) => {
+                  const next = event.target.checked
+                  setTtlOnly(next)
+                  writeFlag(TTL_ONLY_KEY, next)
+                }}
+              />
+              
+              {t("只看有 TTL")}
+            </label>
+            <input
+              className="dshdb-input dshdb-qfilter-input"
+              aria-label={t("筛选键名")}
+              title={t("在当前已加载的键里按子串筛选，不会重新扫描")}
+              placeholder={t("筛选键名")}
+              value={keyFilter}
+              onChange={(event) => setKeyFilter(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') setKeyFilter('')
+              }}
+            />
+            {keyFilter === '' ? null : (
+              <button
+                type="button"
+                className="dshdb-row-action"
+                title={t("清空键名筛选")}
+                aria-label={t("清空键名筛选")}
+                onClick={() => setKeyFilter('')}
+              >
+                ×
+              </button>
+            )}
+            <select
+              className="dshdb-input dshdb-qfilter-input"
+              aria-label={t("键类型")}
+              value={scanType}
+              onChange={(event) => {
+                setScanType(event.target.value)
+                scanCursorRef.current = '0'
+                void loadKeys(false, event.target.value)
+              }}
+            >
+              <option value="">{t("全部类型")}</option>
+              <option value="string">string</option>
+              <option value="list">list</option>
+              <option value="set">set</option>
+              <option value="hash">hash</option>
+              <option value="zset">zset</option>
+              <option value="stream">stream</option>
+            </select>
+            <Button size="sm" onClick={() => void loadKeys(false)} loading={scanning}>
+              
+              {t("扫描")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void loadKeys(true)}
+              disabled={
+                scan === null ||
+                scan.cursor === '0' ||
+                scanning ||
+                scanQuery === null ||
+                scanQuery.pattern !== (pattern.trim() === '' ? '*' : pattern.trim()) ||
+                scanQuery.type !== scanType
+              }
+              title={scan === null ? t("先扫描一次") : t("延续上一次扫描")}
+            >
+              
+              {t("继续")}
+            </Button>
+            <span className="dshdb-qmeta">
+              {scan === null
+                ? ''
+                : ttlOnly || keyFilter.trim() !== ''
+                  ? t("{p1} / {p2} 个键", { p1: formatCount(visibleKeys.length), p2: formatCount(scan.keys.length) })
+                  : t("{p1} 个键", { p1: formatCount(scan.keys.length) })}
+              {scanMs === null ? '' : ` · ${formatMs(scanMs)}`}
+              {scan !== null && scan.cursor === '0' && scan.keys.length > 0 ? t(" · 已全部加载") : ''}
+              {scan !== null && scan.cursor !== '0' && scanQuery !== null &&
+              (scanQuery.pattern !== (pattern.trim() === '' ? '*' : pattern.trim()) || scanQuery.type !== scanType)
+                ? t(" · 条件已改，点「扫描」重新开始")
+                : ''}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={visibleKeys.length === 0}
+              title={t("把当前列表里的键名按换行复制出来")}
+              onClick={() => void copyText(visibleKeys.map((info) => info.key).join('\n')).then(noteCopied(t("键名（{p1} 个）", { p1: formatCount(visibleKeys.length) })))}
+            >
+              
+              {t("复制键名")}
+            </Button>
+            {exportNote !== '' ? (
+              <Tag tone="business" role="status">
+                {exportNote}
+              </Tag>
+            ) : null}
+          </div>
+
+          {valueError !== null ? (
+            <Banner
+              tone="error"
+              onClose={() => setValueError(null)}
+              actions={
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      const retry = valueRetry
+                      if (retry === null) return
+                      setValueError(null)
+                      retry()
+                    }}
+                  >
+                    
+                    {t("重试")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    title={t("复制错误信息")}
+                    onClick={() =>
+                      void copyText(
+                        valueError.detail === undefined
+                        ? valueError.message
+                        : valueError.message + String.fromCharCode(10) + valueError.detail,
+                    )
+                  }
+                >
+                  
+                  {t("复制")}
+                </Button>
+                </>
+              }
+            >
+              {valueError.message}
+              {valueError.detail ? `\n${valueError.detail}` : ''}
+            </Banner>
+          ) : null}
+
+          <div className={value === null ? 'dshdb-grid-wrap' : 'dshdb-grid-wrap dshdb-redis-keys'}>
+            {scan === null || (visibleKeys.length === 0 && !ttlOnly && keyFilter.trim() === '') ? (
+              scanning ? (
+                <div className="dshdb-empty">
+                  <Loading size={16} label={t("正在扫描键…")} />
+                </div>
+              ) : (
+                <EmptyState icon={<DatabaseIcon size={22} />} title={t("没有匹配的键")} description={scanType === '' ? pattern : t("{p1} · 类型 {p2}", { p1: pattern, p2: scanType })} />
+              )
+            ) : (
+              <KeyGrid
+                keys={visibleKeys}
+                selectedKey={selectedKey}
+                emptyText={
+                  keyFilter.trim() !== ''
+                    ? t("没有包含这个关键字的键")
+                    : ttlOnly
+                      ? t("没有带过期时间的键")
+                      : pattern.trim() === '' && scanType === ''
+                        ? t("这个库还没有键")
+                        : t("没有匹配的键")
+                }
+                onSelect={pickKey}
+              />
+            )}
+          </div>
+
+          {value !== null ? (
+            <RedisValuePanel value={value} onRefresh={refreshValueClick} refreshing={valueRefreshing} />
+          ) : null}
+
+          <div className="dshdb-qfilter">
+            <span className="dshdb-qfilter-label">{t("命令")}</span>
+            <input
+              className="dshdb-input dshdb-qfilter-input dshdb-command-input"
+              placeholder={t("例如 GET shop:customer:42")}
+                  aria-label={t("Redis 命令")}
+              value={command}
+              spellCheck={false}
+              onChange={(event) => {
+                recallRef.current = -1
+                setCommand(event.target.value)
+              }}
+              onKeyDown={(event) => {
+                if (composing(event)) return
+                if (event.key === 'Escape' && historyOpen) {
+                  setHistoryOpen(false)
+                  return
+                }
+                if (event.key === 'Tab') {
+                  const input = event.currentTarget
+                  const caret = input.selectionStart ?? command.length
+                  const key = keyCompletion(command, caret, scan?.keys ?? [])
+                  const completion: { start: number; end: number; command: string } | null =
+                    commandCompletion(command, caret) ?? (key === null ? null : { start: key.start, end: key.end, command: key.key })
+                  if (completion === null) return
+                  event.preventDefault()
+                  const next = applyCommandCompletion(command, completion)
+                  setCommand(next.text)
+                  setCaretPos(next.caret)
+                  input.setSelectionRange(next.caret, next.caret)
+                  return
+                }
+                if (shortcutHit(event, 'redis.clear')) {
+                  event.preventDefault()
+                  setCommand('')
+                  recallRef.current = -1
+                  setCaretPos(0)
+                  return
+                }
+                if (event.key === 'Enter') void runCommand()
+                if (event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  recallCommand(1)
+                }
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  recallCommand(-1)
+                }
+              }}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setCommand('')
+                recallRef.current = -1
+                setCaretPos(0)
+              }}
+              disabled={command === ''}
+              title={t("清空命令框（{shortcut}）", { shortcut: shortcutLabel('redis.clear') })}
+            >
+              
+              {t("清空")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<ClockIcon size={12} />}
+              aria-expanded={historyOpen}
+              onClick={() => setHistoryOpen((open) => !open)}
+              disabled={history.length === 0}
+            >
+              
+              {t("历史")}
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => void runCommand()} loading={commandRunning}>
+              
+              {t("执行")}
+            </Button>
+          </div>
+
+          {commandResult !== null ? (
+            <>
+              <pre className="dshdb-console-value" title={commandResult.command}>
+                {redisValueText(commandResult.value)}
+              </pre>
+              <div className="dshdb-qmeta" style={{ marginTop: 4 }}>
+                {formatMs(commandResult.elapsedMs)}
+                {commandResult.readOnly ? '' : t(" · 写命令")}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    void copyText(redisValueText(commandResult.value)).then((ok) => {
+                      if (ok) resultFlash.flash(true)
+                    })
+                  }}
+                  title={resultFlash.copied ? t("已复制这条命令的结果") : t("复制这条命令的结果")}
+                >
+                  {resultFlash.copied ? t("已复制") : t("复制结果")}
+                </Button>
+              </div>
+            </>
+          ) : null}
+
+        </>
+      ) : (
+        <>
+          <span className="dshdb-complete-anchor" ref={completionAnchor}>
+            <textarea
+              className="dshdb-input dshdb-console-input"
+              placeholder={t("输入 SQL，{p1} 执行（有选中内容时只执行选中部分），{p2} 补全表名和列名（`表.` 后补全列名），{p3} 存成 .sql，{p4} 查看执行计划，{p5} 清空编辑器，{p6} 注释，{p7} 执行光标所在的语句，{p8} 格式化，{p9} / {p10} 切换历史（可在设置里改）", { p1: shortcutLabel('console.run'), p2: shortcutLabel('console.complete'), p3: shortcutLabel('console.save'), p4: shortcutLabel('console.explain'), p5: shortcutLabel('console.clear'), p6: shortcutLabel('console.comment'), p7: shortcutLabel('console.runCaret'), p8: shortcutLabel('console.format'), p9: shortcutLabel('console.historyOlder'), p10: shortcutLabel('console.historyNewer') })}
+                  aria-label={t("SQL 编辑器")}
+              ref={inputRef}
+              aria-controls={suggestions === null ? undefined : `${completeId}-list`}
+              aria-activedescendant={
+                suggestions !== null && suggestionItems.length > 0 ? `${completeId}-option-${activeSuggestionIndex}` : undefined
+              }
+              value={statement}
+              spellCheck={false}
+              onChange={(event) => {
+                recallRef.current = -1
+                setSelectedRun(false)
+                const next = event.target.value
+                autoCompletePending.current =
+                  !composing(event) && opensCompletion(statement, next)
+                setCaretPos(event.target.selectionStart)
+                setStatement(next)
+              }}
+              onSelect={(event) => setCaretPos(event.currentTarget.selectionStart)}
+              onKeyUp={(event) => setCaretPos(event.currentTarget.selectionStart)}
+              onKeyDown={(event) => {
+                // 中文输入法用回车确认候选词，这时不应该顺手执行语句。
+                if (composing(event)) return
+                if (event.key === 'Escape' && historyOpen) {
+                  setHistoryOpen(false)
+                  return
+                }
+                // 命中编辑器自己的快捷键就吃掉事件，免得冒泡到结果区同键的绑定。
+                const shortcut = (id: ShortcutId): boolean => {
+                  if (!shortcutHit(event, id)) return false
+                  event.preventDefault()
+                  event.stopPropagation()
+                  return true
+                }
+                if (shortcut('console.complete')) {
+                  void openSuggestions()
+                  return
+                }
+                if (suggestions !== null && suggestionItems.length > 0) {
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault()
+                    const step = event.key === 'ArrowDown' ? 1 : -1
+                    setSuggestionIndex((previous) => (previous + step + suggestionItems.length) % suggestionItems.length)
+                    return
+                  }
+                  if (event.key === 'Enter' || event.key === 'Tab') {
+                    const picked = suggestionItems[activeSuggestionIndex]
+                    if (picked !== undefined) {
+                      event.preventDefault()
+                      insertSuggestion(picked)
+                      return
+                    }
+                  }
+                }
+                if (shortcut('console.save')) {
+                  saveSqlFile()
+                  return
+                }
+                if (!isRedis && shortcut('console.explain')) {
+                  void explainPlan()
+                  return
+                }
+                if (shortcut('console.comment')) {
+                  const area = inputRef.current
+                  const next = toggleSqlComment(
+                    statement,
+                    area?.selectionStart ?? caretPos,
+                    area?.selectionEnd ?? caretPos,
+                  )
+                  if (next.text !== statement) {
+                    setSelectedRun(false)
+                    setStatement(next.text)
+                    setCaretPos(next.selectionEnd)
+                    setTimeout(() => {
+                      area?.focus()
+                      area?.setSelectionRange(next.selectionStart, next.selectionEnd)
+                    })
+                  }
+                  return
+                }
+                if (shortcut('console.clear')) {
+                  if (statement.trim() === '') return
+                  setStatement('')
+                  setSelectedRun(false)
+                  setCaretPos(0)
+                  inputRef.current?.focus()
+                  return
+                }
+                if (shortcut('console.runCaret')) {
+                  void runCaret()
+                  return
+                }
+                if (shortcut('console.run')) {
+                  void run()
+                  return
+                }
+                if (shortcut('console.format')) {
+                  applyFormat()
+                  return
+                }
+                if (shortcut('console.historyOlder')) {
+                  recallHistory(1)
+                  return
+                }
+                if (shortcut('console.historyNewer')) {
+                  recallHistory(-1)
+                }
+              }}
+            />
+            {suggestions !== null ? (
+              <div className="dshdb-complete" id={`${completeId}-list`} role="listbox" aria-label={t("补全候选")}>
+                {suggestionItems.length === 0 ? (
+                  <span className="dshdb-complete-empty">{t("没有匹配的候选")}</span>
+                ) : (
+                  suggestionItems.map((item, index) => (
+                    <button
+                      key={`${item.kind}:${item.name}`}
+                      type="button"
+                      id={`${completeId}-option-${index}`}
+                      role="option"
+                      aria-selected={index === activeSuggestionIndex}
+                      className={index === activeSuggestionIndex ? 'dshdb-complete-item dshdb-complete-active' : 'dshdb-complete-item'}
+                      onMouseDown={(event) => {
+                        event.preventDefault()
+                        insertSuggestion(item)
+                      }}
+                    >
+                      <span className="dshdb-complete-name">{item.name}</span>
+                      <span className="dshdb-complete-meta">
+                        {item.detail !== undefined ? (
+                          <span className="dshdb-complete-detail">{item.detail}</span>
+                        ) : null}
+                        <span className="dshdb-complete-kind">
+                          {item.kind === 'column'
+                            ? t("列")
+                            : item.kind === 'table'
+                              ? t("表")
+                              : item.kind === 'schema'
+                                ? t("库")
+                                : item.kind === 'function'
+                                  ? t("函数")
+                                  : item.kind === 'alias'
+                                    ? t("别名")
+                                    : item.kind === 'snippet'
+                                      ? t("片段")
+                                      : t("关键字")}
+                        </span>
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            ) : null}
+          </span>
+
+          <div className="dshdb-qbar">
+            <span className="dshdb-qbar-actions" ref={actionsRef}>
+              {orderedActions.map((action, index) => (
+                <span
+                  key={action.id}
+                  className={`dshdb-qbar-slot${index < visibleActionCount ? '' : ' dshdb-qbar-slot-hidden'}`}
+                  data-console-action={action.id}
+                >
+                  {action.id === 'export' ? (
+                    <span className="dshdb-menu-wrap" ref={index < visibleActionCount ? visibleExportWrapRef : undefined}>
+                      {renderToolbarButton(action)}
+                      {index < visibleActionCount && exportOpen ? renderExportMenu() : null}
+                    </span>
+                  ) : (
+                    renderToolbarButton(action)
+                  )}
+                </span>
+              ))}
+              <span
+                className={`dshdb-menu-wrap dshdb-qbar-slot${hiddenActions.length === 0 ? ' dshdb-qbar-slot-hidden' : ''}`}
+                data-console-overflow="true"
+                ref={overflowWrapRef}
+              >
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<MoreIcon size={13} />}
+                  aria-label={t("更多操作")}
+                  title={t("更多操作")}
+                  aria-expanded={overflowOpen || (exportHidden && exportOpen)}
+                  onClick={() => {
+                    setOverflowOpen((open) => !open)
+                    setExportOpen(false)
+                  }}
+                />
+                {overflowOpen && hiddenActions.length > 0 ? (
+                  // Right-aligned to the "…" button: the button sits near the
+                  // right edge of the toolbar, so a left-aligned menu would run
+                  // past the panel and get clipped.
+                  <span className="dshdb-menu" role="menu">
+                    {hiddenActions.map((action) => (
+                      <button
+                        key={action.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={action.disabled === true}
+                        onClick={() => {
+                          setOverflowOpen(false)
+                          action.onClick?.()
+                        }}
+                      >
+                        <span className="dshdb-menu-icon">{consoleActionIcon(action.id, 12)}</span>
+                        {action.label}
+                      </button>
+                    ))}
+                  </span>
+                ) : null}
+                {exportHidden && exportOpen ? renderExportMenu() : null}
+              </span>
+            </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".sql,.txt,text/plain"
+              hidden
+              aria-label={t("导入 SQL 文件")}
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                void importSqlFile(file)
+              }}
+            />
+            {scriptResults.length > 1 ? (
+              <select
+                className="dshdb-input dshdb-console-select"
+                aria-label={t("语句结果")}
+                value={scriptIndex}
+                onChange={(event) => {
+                  const index = Number(event.target.value)
+                  const picked = scriptResults[index]
+                  if (picked === undefined) return
+                  setScriptIndex(index)
+                  setResult(picked)
+                  setRowFilter('')
+                  setPage(0)
+                  setBase('')
+                }}
+              >
+                {scriptResults.map((item, index) => (
+                  <option key={index} value={index}>
+                    
+                    {t("第 {p1} 条 · {p2} 行 · {p3}", { p1: index + 1, p2: formatCount(item.rows.length), p3: formatMs(item.elapsedMs) })}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <span className="dshdb-qbar-spacer" />
+            {selectedRows.size > 0 ? <Tag tone="business">{t("已选 {p1} 行", { p1: selectedRows.size })}</Tag> : null}
+            {exportNote !== '' ? <Tag tone="business" role="status">{exportNote}</Tag> : null}
+            {exporting ? (
+              <button
+                type="button"
+                className="dshdb-pager-btn"
+                title={t("停止导出，已取到的行不会写入文件")}
+                onClick={() => {
+                  exportCancelled.current = true
+                }}
+              >
+                
+                {t("取消")}
+              </button>
+            ) : null}
+            {multiProgress !== null ? (
+              <Loading
+                bare
+                className="dshdb-qmeta"
+                label={t("正在执行 {current}/{total}…", { current: multiProgress.index, total: multiProgress.total })}
+              />
+            ) : null}
+            {multiNote !== '' ? <Tag tone="business">{multiNote}</Tag> : null}
+            {selectedRun ? <span className="dshdb-qmeta">{t("已执行选中内容")}</span> : null}
+            {tx === 'open' ? <Tag tone="warn">{t("事务进行中")}</Tag> : null}
+            {txNote !== '' ? <Tag tone="business">{txNote}</Tag> : null}
+            {base !== '' && !allRows ? <span className="dshdb-qmeta">{t("可分页查询")}</span> : null}
+            {pageFallback ? (
+              <Tag tone="warn" title={t("这一页已经超出结果范围（可能有人删了数据或条件刚变过）")}>
+                
+                {t("这一页没有数据，已回到第一页")}
+              </Tag>
+            ) : null}
+            {result !== null && result.truncated ? (
+              <Tag tone="warn" title={t("还有更多行没有取回：调大行数上限，或用导出的「全部」")}>
+                
+                {t("结果已截断，仅取回 {p1} 行", { p1: formatCount(rows.length) })}
+              </Tag>
+            ) : null}
+          </div>
+
+          {historyOpen ? (
+            <HistoryPanel
+              entries={history}
+              pins={pins}
+              onPick={pickHistory}
+              onTogglePin={toggleStatementPin}
+              onClear={clearStatementHistory}
+            />
+          ) : null}
+
+          {failure !== null ? (
+            <Banner
+              tone="error"
+              onClose={() => setFailure(null)}
+              actions={
+                <>
+                  {failure.retry !== undefined ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => retryLast()}
+                    >
+                      
+                      {t("重试")}
+                    </Button>
+                  ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  title={t("复制错误信息")}
+                  onClick={() => {
+                    void copyText(
+                      failure.detail === undefined ? failure.message : `${failure.message}\n${failure.detail}`,
+                    )
+                  }}
+                >
+                  
+                  {t("复制")}
+                </Button>
+                </>
+              }
+            >
+              {failure.message}
+              {failure.detail ? `\n${failure.detail}` : ''}
+            </Banner>
+          ) : null}
+
+          <CellValueModal view={cellView} onClose={() => setCellView(null)} />
+
+          {result !== null && rows.length > 0 ? (
+            planText !== null ? (
+              <pre className="dshdb-plan-text" aria-label={t("执行计划文本")}>
+                {planText}
+              </pre>
+            ) : (
+              <DataGrid
+                label={t("查询结果")}
+                columns={shownColumns}
+                rows={shownRows}
+                offset={offset}
+                rowNumbers={rowNumbers}
+                storageKey="console:sql"
+                widthColumnCount={displayColumns.length}
+                resetKey={result}
+                sort={rowSort}
+                sortColumn={rowSort?.index !== undefined ? (columns[rowSort.index] ?? null) : null}
+                onSort={gridSort}
+                onReorderColumns={gridReorder}
+                headerMenu={columnMenu}
+                cellMenu={gridCellMenu}
+                onCellOpen={gridCellOpen}
+                selectedRows={selectedRows}
+                onToggleRow={selectRow}
+                onToggleAllRows={toggleAllRows}
+                emptyText={
+                  rowFilter.trim() !== "" && visibleRows.length > 0 && filteredRows.length === 0
+                    ? t("当前页没有匹配筛选条件的行")
+                    : t("这条语句没有返回任何行")
+                }
+              />
+            )
+          ) : (
+            <div className="dshdb-grid-wrap">
+              {result === null ? (
+                <EmptyState
+                  icon={<TerminalIcon size={22} />}
+                  title={t("等待执行")}
+                  description={t("上面的语句会在当前数据源上运行，结果按页展示。")}
+                />
+              ) : (
+                <EmptyState
+                  icon={<TerminalIcon size={22} />}
+                  title={typeof result.updateCount === 'number' ? t("影响行数") : t("没有返回行")}
+                  description={typeof result.updateCount === 'number' ? t("{p1} 行受影响", { p1: formatCount(result.updateCount) }) : result.sql}
+                />
+              )}
+            </div>
+          )}
+
+          {result !== null && rows.length > 0 ? (
+            plan === null ? (
+              <div className="dshdb-pager">
+                {running ? <Tag tone="business">{t("查询中")}</Tag> : null}
+                <span className="dshdb-pager-sql" title={result.sql}>
+                  {result.sql}
+                </span>
+                <button
+                  type="button"
+                  className="dshdb-pager-btn"
+                  title={t("复制实际执行的 SQL")}
+                  aria-label={t("复制实际执行的 SQL")}
+                  onClick={() => void copyText(result.sql)}
+                >
+                  <CopyIcon size={12} />
+                </button>
+                <span className="dshdb-pager-spacer" />
+                <span className="dshdb-pager-filter" title={t("按任意列在网格里显示的文字过滤当前页（{p1} 聚焦，Esc 清空）", { p1: shortcutLabel('result.filter') })}>
+                  <input
+                    ref={filterRef}
+                    className="dshdb-input dshdb-qfilter-input"
+                    aria-label={t("筛选结果")}
+                    placeholder={t("筛选结果")}
+                    value={rowFilter}
+                    disabled={running}
+                    onChange={(event) => setRowFilter(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Escape') return
+                      event.stopPropagation()
+                      setRowFilter('')
+                    }}
+                  />
+                  {rowFilter === '' ? null : (
+                    <button
+                      type="button"
+                      className="dshdb-row-action"
+                      title={t("清空筛选")}
+                      aria-label={t("清空筛选")}
+                      onClick={() => setRowFilter('')}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+                {rowFilter.trim() !== '' ? (
+                  <span className="dshdb-qmeta">
+                    {formatCount(filteredRows.length)} / {formatCount(visibleRows.length)} {t("行")}
+                  </span>
+                ) : null}
+                <PagerButton
+                  label="|◀"
+                  title={t("第一页")}
+                  onClick={() => goPage(0)}
+                  disabled={!hasPrevious || running || allRows}
+                />
+                <PagerButton
+                  label="◀"
+                  title={t("上一页")}
+                  onClick={() => goPage(Math.max(page - 1, 0))}
+                  disabled={!hasPrevious || running || allRows}
+                />
+                <span className="dshdb-pager-range">
+                  {formatCount(rangeStart)}-{formatCount(rangeEnd)}
+                </span>
+                <span className="dshdb-pager-jump">
+                  <input
+                    className="dshdb-input dshdb-pager-input"
+                    type="number"
+                    min={1}
+                    inputMode="numeric"
+                    aria-label={t("页码")}
+                    title={t("输入页码后回车跳到该页")}
+                    value={pageDraft}
+                    disabled={running || allRows}
+                    onChange={(event) => setPageDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        jumpToPage()
+                      }
+                    }}
+                    onBlur={jumpToPage}
+                  />
+                </span>
+                <select
+                  className="dshdb-select dshdb-select-inline dshdb-pager-size"
+                  aria-label={t("每页行数")}
+                  value={String(pageSize)}
+                  disabled={running}
+                  onChange={(event) => {
+                    const size = Number(event.target.value)
+                    setPageSize(size)
+                    writePageSize(CONSOLE_PAGE_KEY, size)
+                    if (base !== '') void execute({ statement: base, page: 0, size, allowWrite: false })
+                  }}
+                >
+                  {PAGE_SIZES.map((size) => (
+                    <option key={size} value={size}>
+                      {formatCount(size)}
+                    </option>
+                  ))}
+                  <option value={ALL_PAGE_SIZE} title={t("一次取回全部结果（最多 {p1} 行）", { p1: formatCount(ALL_ROWS) })}>
+                    
+                    {t("全部")}
+                  </option>
+                </select>
+                {allRows ? <span className="dshdb-qmeta">{t("上限 {p1} 行", { p1: formatCount(ALL_ROWS) })}</span> : null}
+                <PagerButton
+                  label="▶"
+                  title={t("下一页")}
+                  onClick={() => goPage(page + 1)}
+                  disabled={!hasNext || running || allRows}
+                />
+              </div>
+            ) : (
+              <div className="dshdb-pager">
+                <Tag tone="business">{t("执行计划")}</Tag>
+                <span className="dshdb-pager-sql" title={plan.statements.join('\n')}>
+                  {plan.statements[plan.statements.length - 1] ?? result.sql}
+                </span>
+                <span className="dshdb-pager-spacer" />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={planCopyText === null}
+                  title={planText === null ? t("把表格形式的计划复制成制表符分隔的文本") : t("复制计划文本")}
+                  onClick={() => {
+                    if (planCopyText !== null) void copyText(planCopyText)
+                  }}
+                >
+                  
+                  {t("复制计划")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setPlan(null)
+                    setResult(resultBeforePlan.current)
+                    resultBeforePlan.current = null
+                  }}
+                >
+                  
+                  {t("关闭计划")}
+                </Button>
+              </div>
+            )
+          ) : null}
+        </>
+      )}
+
+      <ConfirmDialog request={confirm?.request ?? null} onConfirm={() => resolveConfirm(true)} onCancel={() => resolveConfirm(false)} />
+    </div>
+  )
+}
+
+/** Render the console tab named by this tab's navigation parameters. */
+export function ConsoleTab(props: ConsoleTabProps): ReactElement {
+  useLocale()
+  const info = (props.useTabInfo ?? noTabInfo)()
+  const params = readConsoleTabParams(info?.tab?.navigation?.params) ?? {}
+  return <ConsoleBody initialConnectionId={params.connectionId} initialSchema={params.schema} initialSql={params.sql} />
+}
+
+/** The chip text of a console tab. */
+export function ConsoleTabTitle(): ReactElement {
+  useLocale()
+  return (
+    <span className="dshdb-tabtitle" title={t("查询控制台")}>
+      <TerminalIcon size={12} />
+      
+      {t("控制台")}
+    </span>
+  )
+}

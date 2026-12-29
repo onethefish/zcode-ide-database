@@ -1,0 +1,89 @@
+{
+  "name": "zcode-ide-database",
+  "version": "0.1.0",
+  "description": "JetBrains Database-style data source tool window and db_* agent tools for ZCode: browse MySQL, MariaDB, PostgreSQL, SQLite, SQL Server, Oracle, Dameng, OceanBase and Redis, edit and run SQL in a console, inspect tables/DDL/EXPLAIN, and manage connections and drivers. Database panel via a ZCode extension view; agent tools via MCP.",
+  "author": {
+    "name": "qwq1999"
+  },
+  "homepage": "https://github.com/qwq1999/dsh-ide-database",
+  "license": "MIT",
+  "keywords": [
+    "zcode",
+    "zcode-plugin",
+    "database",
+    "mysql",
+    "mariadb",
+    "postgresql",
+    "sqlite",
+    "mssql",
+    "oracle",
+    "dameng",
+    "oceanbase",
+    "redis",
+    "jdbc",
+    "sql"
+  ],
+  "commands": "commands",
+  "skills": "skills",
+  "mcpServers": ".mcp.json",
+  "extension": {
+    "engines": {
+      "zcode": "^1.4.0"
+    },
+    "main": "./extension-main.mjs",
+    "contributes": {
+      "commands": [
+        {
+          "id": "open-database",
+          "title": {
+            "zh-CN": "打开数据库",
+            "en-US": "Open Database"
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "database",
+          "title": {
+            "zh-CN": "数据库",
+            "en-US": "Database"
+          },
+          "icon": "database",
+          "scope": "app"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "sidePane.launcher": [
+      {
+        "id": "database-launcher",
+        "target": {
+          "view": "database"
+        },
+        "title": {
+          "zh-CN": "数据库",
+          "en-US": "Database"
+        },
+        "icon": "database"
+      }
+    ],
+    "nav.primary": [
+      {
+        "id": "database-nav",
+        "target": {
+          "view": "database"
+        },
+        "title": {
+          "zh-CN": "数据库",
+          "en-US": "Database"
+        },
+        "icon": "database"
+      }
+    ]
+  },
+  "description_i18n": {
+    "en": "JetBrains Database-style data source tool window and db_* agent tools for ZCode: browse MySQL, MariaDB, PostgreSQL, SQLite, SQL Server, Oracle, Dameng, OceanBase and Redis, edit and run SQL in a console, inspect tables/DDL/EXPLAIN, and manage connections and drivers. Database panel via a ZCode extension view; agent tools via MCP.",
+    "zh-CN": "面向 ZCode 的 JetBrains Database 风格数据源工具窗与 db_* Agent 工具：浏览 MySQL、MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、达梦、OceanBase 与 Redis，在查询控制台编辑执行 SQL，查看表结构/DDL/执行计划，管理连接与驱动；通过 ZCode 扩展视图展示数据库面板，通过 MCP 提供 Agent 工具。"
+  }
+}
