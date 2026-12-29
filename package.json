@@ -1,6 +1,6 @@
 {
   "name": "zcode-ide-database",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "ZCode plugin: JetBrains Database-style data source panel and database agent tools.",
   "license": "MIT",

@@ -1,6 +1,6 @@
 {
   "name": "zcode-ide-database",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "JetBrains Database-style data source tool window and db_* agent tools for ZCode: browse MySQL, MariaDB, PostgreSQL, SQLite, SQL Server, Oracle, Dameng, OceanBase and Redis, edit and run SQL in a console, inspect tables/DDL/EXPLAIN, and manage connections and drivers. Database panel via a ZCode extension view; agent tools via MCP.",
   "author": {
     "name": "qwq1999"

@@ -17,7 +17,7 @@
       "description_i18n": {
         "zh-CN": "面向 ZCode 的 JetBrains Database 风格数据源工具窗与 db_* Agent 工具：浏览 MySQL、MariaDB、PostgreSQL、SQLite、SQL Server、Oracle、达梦、OceanBase 与 Redis，在查询控制台编辑执行 SQL，查看表结构/DDL/执行计划，管理连接与驱动。"
       },
-      "version": "0.1.0",
+      "version": "0.1.1",
       "author": {
         "name": "qwq1999"
       },
