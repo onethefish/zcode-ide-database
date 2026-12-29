@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
-import type { CustomDriverStatus, DbSettings, DriverStatus, EnvStatus } from '../../shared/types'
+import type { CustomDriverStatus, DbSettings, DriverStatus, EnvStatus, MavenLocalRepoStatus } from '../../shared/types'
 import {
   SHORTCUTS,
   SHORTCUT_SCOPE_LABEL,
@@ -14,7 +14,17 @@ import {
 import { formatBytes } from '../format'
 import { localizedRecord, t } from '../i18n'
 import { IS_MAC } from '../keymap'
-import { ArrowDownIcon, ArrowUpIcon, DatabaseIcon, DownloadIcon, EditIcon, PlusIcon, RefreshIcon, TrashIcon } from '../icons'
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  DatabaseIcon,
+  DownloadIcon,
+  EditIcon,
+  IndexIcon,
+  PlusIcon,
+  RefreshIcon,
+  TrashIcon,
+} from '../icons'
 import { CONSOLE_ACTION_LABEL, consoleActionIcon } from '../consoleactions'
 import { orderConsoleActions, type ConsoleActionId } from '../../shared/consoleactions'
 import { TOOLBAR_ACTION_LABEL, toolbarActionIcon } from '../toolbaractions'
@@ -106,14 +116,22 @@ export interface SettingsViewProps {
   drivers: DriverStatus[]
   saving: boolean
   downloading: string
+  searchingLocal?: boolean
   downloadingJava: boolean
   onSave: (settings: DbSettings) => void
   onRefresh: () => void
   onDownload: (driverId: string) => void
+  onSearchLocal?: () => void
   onDownloadJava: () => void
   onAddCustomDriver: () => void
   onEditCustomDriver: (driver: DriverStatus) => void
   onDeleteCustomDriver: (driver: DriverStatus) => void
+}
+
+function localRepoSourceLabel(source: MavenLocalRepoStatus['source']): string {
+  if (source === 'setting') return t("设置")
+  if (source === 'settings-xml') return '~/.m2/settings.xml'
+  return t("默认")
 }
 
 const JAVA_SOURCE_LABEL: Record<string, string> = localizedRecord({
@@ -215,6 +233,7 @@ export function SettingsView(props: SettingsViewProps): ReactElement {
 
   const presets = props.drivers.filter((driver) => driver.preset !== null)
   const customs = props.drivers.filter((driver) => driver.preset === null)
+  const localRepo = props.env.mavenLocalRepo
   const keybindings = draft.keybindings ?? {}
   const actionOrder = orderConsoleActions(draft.consoleActions)
   /** Swap one step up or down; the header buttons are disabled at the ends. */
@@ -371,6 +390,26 @@ export function SettingsView(props: SettingsViewProps): ReactElement {
                 onValueChange={(value) => update('mavenMirror', value === 'aliyun' ? 'aliyun' : 'central')}
               />
             </Field>
+            <Field
+              label={t("本地 Maven 仓库")}
+              hint={t("留空时自动检测 ~/.m2/settings.xml 或 ~/.m2/repository；同时会查找 ~/.gradle 缓存")}
+            >
+              <TextInput
+                value={draft.mavenLocalRepo ?? ''}
+                placeholder={localRepo?.path ?? '~/.m2/repository'}
+                onChange={(event) => update('mavenLocalRepo', event.target.value)}
+              />
+              {localRepo ? (
+                <span className="dshdb-muted" style={{ fontSize: 11.5 }}>
+                  {localRepo.exists
+                    ? `${t("已检测到：{path}（来源：{source}）", {
+                        path: localRepo.path,
+                        source: localRepoSourceLabel(localRepo.source),
+                      })}${localRepo.gradleCache ? t("；Gradle 缓存：{path}", { path: localRepo.gradleCache }) : ''}`
+                    : t("未找到本地 Maven 仓库：{path}", { path: localRepo.path })}
+                </span>
+              ) : null}
+            </Field>
           </div>
           <div className="dshdb-list">
             <Switch
@@ -382,6 +421,11 @@ export function SettingsView(props: SettingsViewProps): ReactElement {
               checked={draft.confirmDestructive}
               onChange={(checked) => update('confirmDestructive', checked)}
               label={t("执行破坏性操作前需要二次确认")}
+            />
+            <Switch
+              checked={draft.mavenLocalSearch !== false}
+              onChange={(checked) => update('mavenLocalSearch', checked)}
+              label={t("自动从本地 Maven / Gradle 仓库检索驱动（优先于在线下载）")}
             />
           </div>
         </div>
@@ -590,54 +634,105 @@ export function SettingsView(props: SettingsViewProps): ReactElement {
         collapsible
         defaultOpen={false}
         actions={
-          <Button size="sm" variant="ghost" icon={<RefreshIcon size={12} />} onClick={props.onRefresh}>
-            
-            {t("重新检测")}
-          </Button>
+          <div className="dshdb-inline">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<IndexIcon size={12} />}
+              loading={props.searchingLocal === true}
+              disabled={props.searchingLocal === true}
+              onClick={() => props.onSearchLocal?.()}
+            >
+              {t("检索本地仓库")}
+            </Button>
+            <Button size="sm" variant="ghost" icon={<RefreshIcon size={12} />} onClick={props.onRefresh}>
+              
+              {t("重新检测")}
+            </Button>
+          </div>
         }
         bodyClassName="dshdb-panel-body-pad"
       >
+        {localRepo ? (
+          <div className="dshdb-muted" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
+            {localRepo.exists
+              ? t("本地仓库：{path}", { path: localRepo.path })
+              : t("未检测到本地仓库：{path}", { path: localRepo.path })}
+            {localRepo.gradleCache ? ` · ${t("Gradle 缓存就绪")}` : ''}
+          </div>
+        ) : null}
         <div className="dshdb-list">
-          {presets.map((driver) => (
-            <div className="dshdb-driver-row" key={driver.id}>
-              <DatabaseIcon size={15} />
-              <div className="dshdb-driver-main">
-                <div className="dshdb-driver-name">
-                  {driver.name}
-                  <Tag>{driver.dialect}</Tag>
-                  {driver.allJarsPresent ? <Tag tone="success">{t("已就绪")}</Tag> : <Tag tone="warn">{t("缺少驱动")}</Tag>}
-                </div>
-                <div className="dshdb-driver-sub" title={driver.jars.map((jar) => jar.coordinates).join(', ')}>
-                  {driver.driverClass ?? '—'}
-                  {driver.jars.length > 0 ? ` · ${driver.jars.map((jar) => jar.file).join(', ')}` : ''}
+          {presets.map((driver) => {
+            const ready = driver.allJarsPresent
+            const localReady =
+              !ready &&
+              driver.jars.length > 0 &&
+              driver.jars.every(
+                (jar) => jar.downloaded || jar.source === 'local-maven' || jar.source === 'local-gradle',
+              )
+            return (
+              <div className="dshdb-driver-row" key={driver.id}>
+                <DatabaseIcon size={15} />
+                <div className="dshdb-driver-main">
+                  <div className="dshdb-driver-name">
+                    {driver.name}
+                    <Tag>{driver.dialect}</Tag>
+                    {ready ? (
+                      <Tag tone="success">{t("已就绪")}</Tag>
+                    ) : localReady ? (
+                      <Tag tone="success">{t("本地仓库可用")}</Tag>
+                    ) : (
+                      <Tag tone="warn">{t("缺少驱动")}</Tag>
+                    )}
+                  </div>
+                  <div className="dshdb-driver-sub" title={driver.jars.map((jar) => jar.coordinates).join(', ')}>
+                    {driver.driverClass ?? '—'}
+                    {driver.jars.length > 0 ? ` · ${driver.jars.map((jar) => jar.file).join(', ')}` : ''}
+                  </div>
+                  {driver.jars.length > 0 ? (
+                    <div style={{ marginTop: 3 }}>
+                      {driver.jars.map((jar) => {
+                        const available =
+                          jar.downloaded || jar.source === 'local-maven' || jar.source === 'local-gradle'
+                        return (
+                          <div
+                            className="dshdb-file-row"
+                            key={jar.coordinates}
+                            title={jar.localPath ?? jar.coordinates}
+                          >
+                            <span className={`dshdb-dot`} data-tone={available ? 'success' : 'warn'} />
+                            <span className="dshdb-mono" title={jar.coordinates}>
+                              {jar.file}
+                            </span>
+                            <span className="dshdb-muted">
+                              {jar.downloaded
+                                ? formatBytes(jar.sizeBytes)
+                                : jar.source === 'local-maven'
+                                  ? t("本地 Maven 仓库")
+                                  : jar.source === 'local-gradle'
+                                    ? t("本地 Gradle 缓存")
+                                    : t("未下载")}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : null}
                 </div>
                 {driver.jars.length > 0 ? (
-                  <div style={{ marginTop: 3 }}>
-                    {driver.jars.map((jar) => (
-                      <div className="dshdb-file-row" key={jar.coordinates}>
-                        <span className={`dshdb-dot`} data-tone={jar.downloaded ? 'success' : 'warn'} />
-                        <span className="dshdb-mono" title={jar.coordinates}>
-                          {jar.file}
-                        </span>
-                        <span className="dshdb-muted">{jar.downloaded ? formatBytes(jar.sizeBytes) : t("未下载")}</span>
-                      </div>
-                    ))}
-                  </div>
+                  <Button
+                    size="sm"
+                    icon={<DownloadIcon size={12} />}
+                    loading={props.downloading === driver.id}
+                    disabled={ready}
+                    onClick={() => props.onDownload(driver.id)}
+                  >
+                    {ready ? t("已安装") : localReady ? t("从本地导入") : t("下载")}
+                  </Button>
                 ) : null}
               </div>
-              {driver.jars.length > 0 ? (
-                <Button
-                  size="sm"
-                  icon={<DownloadIcon size={12} />}
-                  loading={props.downloading === driver.id}
-                  disabled={driver.allJarsPresent}
-                  onClick={() => props.onDownload(driver.id)}
-                >
-                  {driver.allJarsPresent ? t("已安装") : t("下载")}
-                </Button>
-              ) : null}
-            </div>
-          ))}
+            )
+          })}
         </div>
       </Panel>
 

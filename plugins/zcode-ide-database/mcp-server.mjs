@@ -7591,7 +7591,7 @@ var require_Command = __commonJS({
       initPromise() {
         this.isResolved = false;
         this.isSettled = false;
-        const promise = new Promise((resolve3, reject) => {
+        const promise = new Promise((resolve4, reject) => {
           if (!this.transformed) {
             this.transformed = true;
             const transformer = _Command._transformer.argument[this.name];
@@ -7600,7 +7600,7 @@ var require_Command = __commonJS({
             }
             this.stringifyArguments();
           }
-          this.resolve = this._convertValue(resolve3);
+          this.resolve = this._convertValue(resolve4);
           this.reject = (err) => {
             this._clearTimers();
             this.isSettled = true;
@@ -7634,11 +7634,11 @@ var require_Command = __commonJS({
       /**
        * Convert the value from buffer to the target encoding.
        */
-      _convertValue(resolve3) {
+      _convertValue(resolve4) {
         return (value) => {
           try {
             this._clearTimers();
-            resolve3(this.transformReply(value));
+            resolve4(this.transformReply(value));
             this.isResolved = true;
             this.isSettled = true;
           } catch (err) {
@@ -7821,10 +7821,10 @@ var require_util = __commonJS({
       if (redis.status === "end") {
         return Promise.reject(new Error(utils_1.CONNECTION_CLOSED_ERROR_MSG));
       }
-      return new Promise((resolve3, reject) => {
+      return new Promise((resolve4, reject) => {
         const onReady = () => {
           redis.removeListener("end", onEnd);
-          resolve3();
+          resolve4();
         };
         const onEnd = () => {
           redis.removeListener("ready", onReady);
@@ -8033,13 +8033,13 @@ var require_autoPipelining = __commonJS({
       if (client.isCluster && !client.slots.length) {
         if (client.status === "wait")
           client.connect().catch(lodash_1.noop);
-        return (0, standard_as_callback_1.default)(new Promise(function(resolve3, reject) {
+        return (0, standard_as_callback_1.default)(new Promise(function(resolve4, reject) {
           client.delayUntilReady((err) => {
             if (err) {
               reject(err);
               return;
             }
-            executeWithAutoPipelining(client, functionName, commandName, args, null).then(resolve3, reject);
+            executeWithAutoPipelining(client, functionName, commandName, args, null).then(resolve4, reject);
           });
         }), callback);
       }
@@ -8066,7 +8066,7 @@ var require_autoPipelining = __commonJS({
         pipeline[exports.kExec] = true;
         setImmediate(executeAutoPipeline, client, slotKey);
       }
-      const autoPipelinePromise = new Promise(function(resolve3, reject) {
+      const autoPipelinePromise = new Promise(function(resolve4, reject) {
         if (functionName === "call" || functionName === "callBuffer") {
           args.unshift(commandName);
         }
@@ -8078,7 +8078,7 @@ var require_autoPipelining = __commonJS({
             reject(err);
             return;
           }
-          resolve3(value);
+          resolve4(value);
         });
       });
       return (0, standard_as_callback_1.default)(autoPipelinePromise, callback);
@@ -8743,8 +8743,8 @@ var require_Pipeline = __commonJS({
           this[name] = redis[name];
           this[name + "Buffer"] = redis[name + "Buffer"];
         });
-        this.promise = new Promise((resolve3, reject) => {
-          this.resolve = resolve3;
+        this.promise = new Promise((resolve4, reject) => {
+          this.resolve = resolve4;
           this.reject = reject;
         });
         const _this = this;
@@ -9162,13 +9162,13 @@ var require_transaction = __commonJS({
           if (this.isCluster && !this.redis.slots.length) {
             if (this.redis.status === "wait")
               this.redis.connect().catch(utils_1.noop);
-            return (0, standard_as_callback_1.default)(new Promise((resolve3, reject) => {
+            return (0, standard_as_callback_1.default)(new Promise((resolve4, reject) => {
               this.redis.delayUntilReady((err) => {
                 if (err) {
                   reject(err);
                   return;
                 }
-                this.exec(pipeline).then(resolve3, reject);
+                this.exec(pipeline).then(resolve4, reject);
               });
             }), callback);
           }
@@ -10199,8 +10199,8 @@ var require_ShardedSubscriber = __commonJS({
           throw new Error(`Sharded subscriber ${this.nodeKey} cannot be restarted once ended.`);
         }
         this.updateStatus(SubscriberStatus.STARTING);
-        const stopped = new Promise((resolve3) => {
-          this.finishStart = resolve3;
+        const stopped = new Promise((resolve4) => {
+          this.finishStart = resolve4;
         });
         this.connectPromise = Promise.race([this.instance.connect(), stopped]);
         try {
@@ -10855,7 +10855,7 @@ var require_cluster = __commonJS({
        * Connect to a cluster
        */
       connect() {
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve4, reject) => {
           if (this.status === "connecting" || this.status === "connect" || this.status === "ready") {
             reject(new Error("Redis is already connecting/connected"));
             return;
@@ -10892,7 +10892,7 @@ var require_cluster = __commonJS({
               this.retryAttempts = 0;
               this.executeOfflineCommands();
               this.resetNodesRefreshInterval();
-              resolve3();
+              resolve4();
             };
             let closeListener = void 0;
             const refreshListener = () => {
@@ -11620,7 +11620,7 @@ var require_cluster = __commonJS({
         });
       }
       resolveSrv(hostname) {
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve4, reject) => {
           this.options.resolveSrv(hostname, (err, records) => {
             if (err) {
               return reject(err);
@@ -11634,7 +11634,7 @@ var require_cluster = __commonJS({
               if (!group.records.length) {
                 sortedKeys.shift();
               }
-              self.dnsLookup(record.name).then((host) => resolve3({
+              self.dnsLookup(record.name).then((host) => resolve4({
                 host,
                 port: record.port
               }), tryFirstOne);
@@ -11644,14 +11644,14 @@ var require_cluster = __commonJS({
         });
       }
       dnsLookup(hostname) {
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve4, reject) => {
           this.options.dnsLookup(hostname, (err, address) => {
             if (err) {
               debug("failed to resolve hostname %s to IP: %s", hostname, err.message);
               reject(err);
             } else {
               debug("resolved hostname %s to IP %s", hostname, address);
-              resolve3(address);
+              resolve4(address);
             }
           });
         });
@@ -13249,7 +13249,7 @@ var require_StandaloneConnector = __commonJS({
         if (options.tls) {
           Object.assign(connectionOptions, options.tls);
         }
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve4, reject) => {
           process.nextTick(() => {
             if (!this.connecting) {
               reject(new Error(utils_1.CONNECTION_CLOSED_ERROR_MSG));
@@ -13268,7 +13268,7 @@ var require_StandaloneConnector = __commonJS({
             this.stream.once("error", (err) => {
               this.firstError = err;
             });
-            resolve3(this.stream);
+            resolve4(this.stream);
           });
         });
       }
@@ -13453,7 +13453,7 @@ var require_SentinelConnector = __commonJS({
             const error = new Error(errorMsg);
             if (typeof retryDelay === "number") {
               eventEmitter("error", error);
-              await new Promise((resolve3) => setTimeout(resolve3, retryDelay));
+              await new Promise((resolve4) => setTimeout(resolve4, retryDelay));
               return null;
             } else {
               throw error;
@@ -14541,14 +14541,14 @@ var require_MaintenanceManager = __commonJS({
         }
       }
       withGraceDeadline(promise, graceMs) {
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve4, reject) => {
           const timer = setTimeout(() => {
             reject(new Error(`Connection handoff was not completed within ${graceMs}ms`));
           }, graceMs);
           timer.unref?.();
           promise.then((value) => {
             clearTimeout(timer);
-            resolve3(value);
+            resolve4(value);
           }, (err) => {
             clearTimeout(timer);
             reject(err);
@@ -14733,7 +14733,7 @@ var require_Redis = __commonJS({
         return (0, standard_as_callback_1.default)(promise, callback);
       }
       _connect() {
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve4, reject) => {
           if (this.status === "connecting" || this.status === "connect" || this.status === "ready") {
             reject(new Error("Redis is already connecting/connected"));
             return;
@@ -14820,7 +14820,7 @@ var require_Redis = __commonJS({
             }
             const connectionReadyHandler = function() {
               _this.removeListener("close", connectionCloseHandler);
-              resolve3();
+              resolve4();
             };
             var connectionCloseHandler = function() {
               _this.removeListener("ready", connectionReadyHandler);
@@ -14920,7 +14920,7 @@ var require_Redis = __commonJS({
           lazyConnect: false,
           himportFieldsets: void 0
         });
-        return (0, standard_as_callback_1.default)(new Promise(function(resolve3, reject) {
+        return (0, standard_as_callback_1.default)(new Promise(function(resolve4, reject) {
           let monitoring = false;
           monitorInstance.once("error", (err) => {
             if (!monitoring) {
@@ -14930,7 +14930,7 @@ var require_Redis = __commonJS({
           });
           monitorInstance.once("monitoring", function() {
             monitoring = true;
-            resolve3(monitorInstance);
+            resolve4(monitorInstance);
           });
         }), callback);
       }
@@ -15372,10 +15372,10 @@ var require_Redis = __commonJS({
         if (this.commandQueue.length === 0) {
           return Promise.resolve();
         }
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve4, reject) => {
           const onDrained = () => {
             cleanup();
-            resolve3();
+            resolve4();
           };
           const onClose = () => {
             cleanup();
@@ -15741,8 +15741,8 @@ var require_built3 = __commonJS({
 });
 
 // src/mcp/main.ts
-import { readFileSync as readFileSync6 } from "node:fs";
-import { join as join8 } from "node:path";
+import { readFileSync as readFileSync7 } from "node:fs";
+import { join as join9 } from "node:path";
 
 // src/host/paths.ts
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -16655,6 +16655,12 @@ var enViews = {
   "Maven 镜像": "Maven Mirror",
   "驱动 jar 下载源": "Source for downloading driver jars",
   "阿里云镜像": "Aliyun Mirror",
+  "本地 Maven 仓库": "Local Maven Repository",
+  "留空时自动检测 ~/.m2/settings.xml 或 ~/.m2/repository；同时会查找 ~/.gradle 缓存": "Leave empty to auto-detect ~/.m2/settings.xml or ~/.m2/repository; the ~/.gradle cache is also searched",
+  "已检测到：{path}（来源：{source}）": "Detected: {path} (source: {source})",
+  "未找到本地 Maven 仓库：{path}": "Local Maven repository not found: {path}",
+  "；Gradle 缓存：{path}": "; Gradle cache: {path}",
+  "自动从本地 Maven / Gradle 仓库检索驱动（优先于在线下载）": "Search local Maven / Gradle repositories for drivers automatically (preferred over online download)",
   "允许 Agent 工具执行写语句（仅非只读连接）": "Allow agent tools to run write statements (non-read-only connections only)",
   "执行破坏性操作前需要二次确认": "Require confirmation before destructive operations",
   "快捷键": "Keyboard Shortcuts",
@@ -16672,6 +16678,18 @@ var enViews = {
   "控制台工具栏按钮的左右顺序；窗口太窄放不下时，末尾的按钮会收进「⋯」菜单。": 'Left-to-right order of the console toolbar buttons; buttons that do not fit move into the "⋯" menu.',
   "预置驱动": "Preset Drivers",
   "重新检测": "Re-detect",
+  "检索本地仓库": "Search Local Repository",
+  "本地仓库：{path}": "Local repository: {path}",
+  "未检测到本地仓库：{path}": "No local repository detected: {path}",
+  "Gradle 缓存就绪": "Gradle cache ready",
+  "本地仓库可用": "Available Locally",
+  "从本地导入": "Import from Local",
+  "本地 Gradle 缓存": "Local Gradle Cache",
+  "本地仓库中已找到 {n} 个驱动依赖": "Found {n} driver dependencies in the local repository",
+  "本地仓库中没有找到匹配的驱动": "No matching drivers found in the local repository",
+  "检索本地仓库失败：{error}": "Failed to search local repository: {error}",
+  "已在本地仓库找到": "Found in local repository",
+  "本地仓库未找到": "Not found in local repository",
   "已就绪": "Ready",
   "缺少驱动": "Driver Missing",
   "未下载": "Not Downloaded",
@@ -17199,9 +17217,9 @@ function resolveDataDir() {
 }
 function readVersion(root, explicit) {
   if (explicit !== void 0 && explicit.trim() !== "") return explicit.trim();
-  for (const relative2 of [".zcode-plugin/plugin.json", "package.json"]) {
+  for (const relative3 of [".zcode-plugin/plugin.json", "package.json"]) {
     try {
-      const parsed = JSON.parse(readFileSync(join(root, relative2), "utf8"));
+      const parsed = JSON.parse(readFileSync(join(root, relative3), "utf8"));
       if (typeof parsed.version === "string" && parsed.version !== "") return parsed.version;
     } catch {
     }
@@ -17707,6 +17725,8 @@ var DEFAULT_SETTINGS = {
   connectTimeoutSec: 10,
   javaPath: "",
   mavenMirror: "central",
+  mavenLocalRepo: "",
+  mavenLocalSearch: true,
   allowAgentWrites: false,
   redisScanCount: 200,
   confirmDestructive: true,
@@ -17731,6 +17751,8 @@ var SETTING_KEYS = [
   "connectTimeoutSec",
   "javaPath",
   "mavenMirror",
+  "mavenLocalRepo",
+  "mavenLocalSearch",
   "allowAgentWrites",
   "redisScanCount",
   "confirmDestructive",
@@ -17977,6 +17999,12 @@ var ConfigStore = class {
             break;
           case "mavenMirror":
             settings.mavenMirror = value === "aliyun" ? "aliyun" : settings.mavenMirror;
+            break;
+          case "mavenLocalRepo":
+            settings.mavenLocalRepo = typeof value === "string" ? value.trim().slice(0, 1024) : settings.mavenLocalRepo;
+            break;
+          case "mavenLocalSearch":
+            settings.mavenLocalSearch = value !== false;
             break;
           case "allowAgentWrites":
             settings.allowAgentWrites = value === true;
@@ -18321,6 +18349,13 @@ var ConfigStore = class {
           if (value !== "central" && value !== "aliyun") throw new DbError("invalid", "Maven 镜像只能是 central 或 aliyun");
           next.mavenMirror = value;
           break;
+        case "mavenLocalRepo":
+          next.mavenLocalRepo = asString(value, "本地 Maven 仓库", 1024);
+          break;
+        case "mavenLocalSearch":
+          if (typeof value !== "boolean") throw new DbError("invalid", "mavenLocalSearch 必须是布尔值");
+          next.mavenLocalSearch = value;
+          break;
         case "allowAgentWrites":
           if (typeof value !== "boolean") throw new DbError("invalid", "allowAgentWrites 必须是布尔值");
           next.allowAgentWrites = value;
@@ -18411,10 +18446,11 @@ var ConfigStore = class {
 };
 
 // src/host/drivers.ts
-import { createHash } from "node:crypto";
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, statSync as statSync3 } from "node:fs";
+import { createHash as createHash2 } from "node:crypto";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, statSync as statSync4 } from "node:fs";
 import { readFile, rename, writeFile, unlink } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { homedir as homedir3 } from "node:os";
+import { join as join3 } from "node:path";
 
 // src/host/httpbody.ts
 async function readResponseLimited(response, maxBytes, tooLarge) {
@@ -18452,43 +18488,237 @@ async function readResponseTextLimited(response, maxBytes, tooLarge) {
   return (await readResponseLimited(response, maxBytes, tooLarge)).toString("utf8");
 }
 
+// src/host/mavenlocal.ts
+import { createHash } from "node:crypto";
+import { closeSync, existsSync as existsSync4, openSync, readFileSync as readFileSync4, readSync, readdirSync, statSync as statSync3 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { isAbsolute, join as join2, relative, resolve as resolve2, sep } from "node:path";
+var MIN_JAR_BYTES = 1024;
+var MAX_JAR_BYTES = 256 * 1024 * 1024;
+var MAX_SHA_BYTES = 1024 * 1024;
+var JAR_PART_PATTERN2 = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+var PART_MAX = { group: 200, artifact: 200, version: 100, classifier: 100 };
+function isDirectory(path) {
+  try {
+    return statSync3(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function validPart(value, max) {
+  return typeof value === "string" && value.length <= max && JAR_PART_PATTERN2.test(value);
+}
+function expandHome(raw, home) {
+  if (raw === "~") return home;
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) return join2(home, raw.slice(2));
+  return raw;
+}
+function resolveHomePath(raw, home) {
+  const expanded = expandHome(raw, home);
+  return isAbsolute(expanded) ? resolve2(expanded) : resolve2(home, expanded);
+}
+function readSettingsXmlRepo(home) {
+  let xml;
+  try {
+    xml = readFileSync4(join2(home, ".m2", "settings.xml"), "utf8");
+  } catch {
+    return void 0;
+  }
+  const withoutComments = xml.replace(/<!--[\s\S]*?-->/g, "");
+  const match = /<localRepository>\s*([\s\S]*?)\s*<\/localRepository>/.exec(withoutComments);
+  const raw = (match?.[1] ?? "").trim();
+  if (raw === "") return void 0;
+  const expanded = raw.replace(/\$\{user\.home\}/g, home).replace(/\$\{env\.([^}]+)\}/g, (_whole, name) => process.env[name] ?? "").trim();
+  if (expanded === "") return void 0;
+  return resolveHomePath(expanded, home);
+}
+function resolveMavenLocalRepo(settings, home = homedir2()) {
+  const custom = settings.mavenLocalRepo?.trim() ?? "";
+  let path;
+  let source;
+  if (custom !== "") {
+    path = resolveHomePath(custom, home);
+    source = "setting";
+  } else {
+    const fromXml = readSettingsXmlRepo(home);
+    if (fromXml !== void 0) {
+      path = fromXml;
+      source = "settings-xml";
+    } else {
+      path = resolve2(home, ".m2", "repository");
+      source = "default";
+    }
+  }
+  const gradleCache = resolve2(home, ".gradle", "caches", "modules-2", "files-2.1");
+  return {
+    path,
+    source,
+    exists: isDirectory(path),
+    ...isDirectory(gradleCache) ? { gradleCache } : {}
+  };
+}
+function parseJarCoordinates(text2) {
+  const parts = text2.trim().split(":");
+  if (parts.length !== 3 && parts.length !== 4) return void 0;
+  const [group, artifact, version, classifier] = parts;
+  if (!validPart(group, PART_MAX.group) || !validPart(artifact, PART_MAX.artifact) || !validPart(version, PART_MAX.version)) {
+    return void 0;
+  }
+  if (classifier !== void 0 && !validPart(classifier, PART_MAX.classifier)) return void 0;
+  return {
+    group,
+    artifact,
+    version,
+    ...classifier === void 0 ? {} : { classifier }
+  };
+}
+function readPrefix(file, maxBytes) {
+  let fd;
+  try {
+    fd = openSync(file, "r");
+    const buffer = Buffer.alloc(maxBytes);
+    const read = readSync(fd, buffer, 0, maxBytes, 0);
+    return buffer.subarray(0, Math.max(0, read));
+  } catch {
+    return void 0;
+  } finally {
+    if (fd !== void 0) closeSync(fd);
+  }
+}
+function sha1OfFile(file) {
+  let fd;
+  try {
+    fd = openSync(file, "r");
+    const hash = createHash("sha1");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (; ; ) {
+      const read = readSync(fd, buffer, 0, buffer.length, null);
+      if (read <= 0) break;
+      hash.update(buffer.subarray(0, read));
+    }
+    return hash.digest("hex");
+  } catch {
+    return void 0;
+  } finally {
+    if (fd !== void 0) closeSync(fd);
+  }
+}
+function validateLocalJar(file) {
+  let stat;
+  try {
+    stat = statSync3(file);
+  } catch {
+    return void 0;
+  }
+  if (!stat.isFile() || stat.size < MIN_JAR_BYTES || stat.size > MAX_JAR_BYTES) return void 0;
+  const head = readPrefix(file, 2);
+  if (head === void 0 || head.length < 2 || head[0] !== 80 || head[1] !== 75) return void 0;
+  const shaFile = `${file}.sha1`;
+  if (existsSync4(shaFile)) {
+    const text2 = readPrefix(shaFile, MAX_SHA_BYTES)?.toString("utf8");
+    if (text2 === void 0) return void 0;
+    const match = /[a-fA-F0-9]{40}/.exec(text2);
+    if (match !== null) {
+      const actual = sha1OfFile(file);
+      if (actual === void 0 || actual !== match[0].toLowerCase()) return void 0;
+    }
+  }
+  return stat.size;
+}
+function isInside(root, target) {
+  const rel = relative(resolve2(root), resolve2(target));
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+function findLocalJar(jar, repo) {
+  if (!validPart(jar.group, PART_MAX.group) || !validPart(jar.artifact, PART_MAX.artifact) || !validPart(jar.version, PART_MAX.version)) {
+    return void 0;
+  }
+  if (jar.classifier !== void 0 && !validPart(jar.classifier, PART_MAX.classifier)) return void 0;
+  const mavenPath = join2(repo.path, ...jarRelativePath(jar).split("/"));
+  if (isInside(repo.path, mavenPath)) {
+    const sizeBytes = validateLocalJar(mavenPath);
+    if (sizeBytes !== void 0) return { path: mavenPath, source: "local-maven", sizeBytes };
+  }
+  if (repo.gradleCache !== void 0 && repo.gradleCache !== "") {
+    const base = join2(repo.gradleCache, jar.group, jar.artifact, jar.version);
+    if (isInside(repo.gradleCache, base)) {
+      let hashes = [];
+      try {
+        hashes = readdirSync(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+      } catch {
+        hashes = [];
+      }
+      const classifier = jar.classifier === void 0 ? "" : `-${jar.classifier}`;
+      const fileName = `${jar.artifact}-${jar.version}${classifier}.jar`;
+      for (const hash of hashes) {
+        const candidate = join2(base, hash, fileName);
+        if (!isInside(repo.gradleCache, candidate)) continue;
+        const sizeBytes = validateLocalJar(candidate);
+        if (sizeBytes !== void 0) return { path: candidate, source: "local-gradle", sizeBytes };
+      }
+    }
+  }
+  return void 0;
+}
+
 // src/host/drivers.ts
 var MAX_DRIVER_BYTES = 256 * 1024 * 1024;
-var MAX_SHA_BYTES = 1024 * 1024;
+var MAX_SHA_BYTES2 = 1024 * 1024;
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 var DriverManager = class {
   constructor(paths, config, log2 = () => {
-  }) {
+  }, homeDir = homedir3()) {
     this.paths = paths;
     this.config = config;
     this.log = log2;
+    this.homeDir = homeDir;
   }
   paths;
   config;
   log;
+  homeDir;
   inFlight = /* @__PURE__ */ new Map();
   jarPath(jar) {
-    return join2(this.paths.driversDir, jarCacheName(jar));
+    return join3(this.paths.driversDir, jarCacheName(jar));
+  }
+  localRepoStatus() {
+    return resolveMavenLocalRepo(this.config.settings(), this.homeDir);
+  }
+  localSearchEnabled() {
+    return this.config.settings().mavenLocalSearch !== false;
   }
   jarStatus(jar) {
     const file = this.jarPath(jar);
     let sizeBytes;
     let downloaded = false;
     try {
-      const stat = statSync3(file);
+      const stat = statSync4(file);
       downloaded = stat.isFile() && stat.size > 0;
       if (downloaded) sizeBytes = stat.size;
     } catch {
     }
-    return {
+    const base = {
       ...jar,
       coordinates: jarCoordinates(jar),
       downloaded,
       file,
       ...sizeBytes === void 0 ? {} : { sizeBytes }
     };
+    if (downloaded) return { ...base, source: "cache" };
+    if (this.localSearchEnabled()) {
+      const match = findLocalJar(jar, this.localRepoStatus());
+      if (match !== void 0) {
+        return {
+          ...base,
+          source: match.source,
+          localPath: match.path,
+          localSizeBytes: match.sizeBytes
+        };
+      }
+    }
+    return { ...base, source: "missing" };
   }
   statusOfPreset(id) {
     const preset = PRESETS[id];
@@ -18566,8 +18796,114 @@ var DriverManager = class {
     throw new DbError(
       "jar-missing",
       `驱动 jar 尚未下载：${missing.map((jar) => jar.coordinates).join("、")}`,
-      `请先调用工具 db_download_driver（driver: "${driver.id}"）下载。`
+      `请先调用工具 db_download_driver（driver: "${driver.id}"）下载，或使用 db_search_local_drivers / 设置中的“检索本地仓库”导入。`
     );
+  }
+  /** Explicitly search the local caches; `force` ignores the mavenLocalSearch setting. */
+  searchLocalJars(jars, force = true) {
+    const repo = this.localRepoStatus();
+    const allowed = force || this.localSearchEnabled();
+    const matches = jars.map((jar) => {
+      const coordinates = jarCoordinates(jar);
+      if (!allowed) return { coordinates, found: false };
+      const match = findLocalJar(jar, repo);
+      if (match === void 0) return { coordinates, found: false };
+      return {
+        coordinates,
+        found: true,
+        path: match.path,
+        source: match.source,
+        sizeBytes: match.sizeBytes
+      };
+    });
+    return { repo, matches };
+  }
+  async copyLocalJar(jar, force) {
+    if (!force && !this.localSearchEnabled()) return void 0;
+    const match = findLocalJar(jar, this.localRepoStatus());
+    if (match === void 0) return void 0;
+    const file = this.jarPath(jar);
+    try {
+      const stat = statSync4(file);
+      if (stat.isFile() && stat.size > 0) {
+        return { jar: this.jarStatus(jar), path: match.path, source: match.source };
+      }
+    } catch {
+    }
+    let payload;
+    try {
+      payload = await readFile(match.path);
+    } catch (error) {
+      this.log(`failed to read local jar ${match.path}: ${messageOf(error)}`);
+      return void 0;
+    }
+    if (payload.length < 1024 || payload[0] !== 80 || payload[1] !== 75) {
+      this.log(`local jar is no longer valid: ${match.path}`);
+      return void 0;
+    }
+    const temp = `${file}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      mkdirSync4(this.paths.driversDir, { recursive: true, mode: 448 });
+      await writeFile(temp, payload, { mode: 384 });
+      await rename(temp, file);
+    } catch (error) {
+      await unlink(temp).catch(() => {
+      });
+      this.log(`failed to import local jar ${jarCoordinates(jar)} from ${match.path}: ${messageOf(error)}`);
+      return void 0;
+    }
+    this.log(`imported ${jarCoordinates(jar)} from ${match.path}`);
+    return { jar: this.jarStatus(jar), path: match.path, source: match.source };
+  }
+  async importLocalJar(jar, force = false) {
+    const current = this.jarStatus(jar);
+    if (current.downloaded) return current;
+    const imported = await this.copyLocalJar(jar, force);
+    return imported?.jar;
+  }
+  async importLocalJars(jars, force = true) {
+    const results = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const jar of jars) {
+      const coordinates = jarCoordinates(jar);
+      if (seen.has(coordinates)) continue;
+      seen.add(coordinates);
+      const current = this.jarStatus(jar);
+      if (current.downloaded) {
+        if (force || this.localSearchEnabled()) {
+          const match = findLocalJar(jar, this.localRepoStatus());
+          if (match !== void 0) results.push({ jar: current, path: match.path, source: match.source });
+        }
+        continue;
+      }
+      const imported = await this.copyLocalJar(jar, force);
+      if (imported !== void 0) results.push(imported);
+    }
+    return results;
+  }
+  async importLocalDrivers(list) {
+    const imported = [];
+    for (const entry of list) {
+      const results = await this.importLocalJars(entry.driver.jars, true);
+      for (const result of results) {
+        imported.push({
+          driverId: entry.driverId,
+          coordinates: result.jar.coordinates,
+          path: result.path,
+          source: result.source
+        });
+      }
+    }
+    return imported;
+  }
+  /** Import locally available jars before connecting; never downloads from the network. */
+  async ensureLocalJars(driver) {
+    for (let index = 0; index < driver.jars.length; index += 1) {
+      const jar = driver.jars[index];
+      if (jar === void 0 || jar.downloaded) continue;
+      const imported = await this.importLocalJar(jar, false);
+      if (imported !== void 0) driver.jars[index] = imported;
+    }
   }
   async ensureJars(driver) {
     const result = [];
@@ -18586,15 +18922,20 @@ var DriverManager = class {
     if (current.downloaded) return current;
     const running = this.inFlight.get(coordinates);
     if (running !== void 0) return running;
-    const task = this.performDownload(jar).finally(() => this.inFlight.delete(coordinates));
+    const task = this.fetchOrImport(jar).finally(() => this.inFlight.delete(coordinates));
     this.inFlight.set(coordinates, task);
     return task;
+  }
+  async fetchOrImport(jar) {
+    const imported = await this.importLocalJar(jar, false);
+    if (imported !== void 0 && imported.downloaded) return imported;
+    return this.performDownload(jar);
   }
   async performDownload(jar) {
     const settings = this.config.settings();
     const base = mavenBase(settings.mavenMirror);
-    const relative2 = jarRelativePath(jar);
-    const url = `${base}/${relative2}`;
+    const relative3 = jarRelativePath(jar);
+    const url = `${base}/${relative3}`;
     this.log(`downloading ${url}`);
     let payload;
     let sha1Expected;
@@ -18624,11 +18965,11 @@ var DriverManager = class {
       if (shaResponse.ok) {
         const text2 = (await readResponseTextLimited(
           shaResponse,
-          MAX_SHA_BYTES,
+          MAX_SHA_BYTES2,
           (size) => new DbError(
             "download-failed",
             "驱动校验文件过大",
-            `校验文件超过 ${String(MAX_SHA_BYTES)} 字节（收到 ${String(size)} 字节）`
+            `校验文件超过 ${String(MAX_SHA_BYTES2)} 字节（收到 ${String(size)} 字节）`
           )
         )).trim();
         const match = /[a-fA-F0-9]{40}/.exec(text2);
@@ -18637,7 +18978,7 @@ var DriverManager = class {
     } catch {
     }
     if (sha1Expected !== void 0) {
-      const actual = createHash("sha1").update(payload).digest("hex");
+      const actual = createHash2("sha1").update(payload).digest("hex");
       if (actual !== sha1Expected) {
         throw new DbError("download-failed", `驱动校验失败：${jarCoordinates(jar)}`, `期望 SHA-1 ${sha1Expected}，实际 ${actual}`);
       }
@@ -18658,7 +18999,7 @@ var DriverManager = class {
     return this.jarStatus(jar);
   }
   exists(file) {
-    return existsSync4(file);
+    return existsSync5(file);
   }
   /** Reads a jar only to prove it is accessible; used by the health endpoint. */
   async verifyReadable(file) {
@@ -18673,19 +19014,19 @@ var DriverManager = class {
 
 // src/host/java.ts
 import { spawnSync } from "node:child_process";
-import { existsSync as existsSync5, readdirSync, statSync as statSync4 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync6, readdirSync as readdirSync2, statSync as statSync5 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join4 } from "node:path";
 function isFile(path) {
   try {
-    return statSync4(path).isFile();
+    return statSync5(path).isFile();
   } catch {
     return false;
   }
 }
-function isDirectory(path) {
+function isDirectory2(path) {
   try {
-    return statSync4(path).isDirectory();
+    return statSync5(path).isDirectory();
   } catch {
     return false;
   }
@@ -18693,9 +19034,9 @@ function isDirectory(path) {
 function javaExecutable(candidate) {
   if (candidate === "") return void 0;
   if (isFile(candidate)) return candidate;
-  if (isDirectory(candidate)) {
+  if (isDirectory2(candidate)) {
     for (const name of ["java.exe", "java"]) {
-      const bin = join3(candidate, "bin", name);
+      const bin = join4(candidate, "bin", name);
       if (isFile(bin)) return bin;
     }
   }
@@ -18720,7 +19061,7 @@ ${result.stderr ?? ""}`;
   }
 }
 function jdkCandidates() {
-  const roots = [join3(homedir2(), ".jdks")];
+  const roots = [join4(homedir4(), ".jdks")];
   if (process.platform === "win32") {
     roots.push("C:\\Program Files\\Java", "C:\\Program Files\\Eclipse Adoptium");
   } else {
@@ -18728,21 +19069,21 @@ function jdkCandidates() {
   }
   const found = [];
   for (const root of roots) {
-    if (!isDirectory(root)) continue;
+    if (!isDirectory2(root)) continue;
     let entries = [];
     try {
-      entries = readdirSync(root);
+      entries = readdirSync2(root);
     } catch {
       continue;
     }
-    for (const entry of entries) found.push(join3(root, entry));
+    for (const entry of entries) found.push(join4(root, entry));
   }
   return found;
 }
 function bundledJavaPath(pluginRoot) {
   if (pluginRoot === void 0 || pluginRoot === "") return void 0;
   const executable = process.platform === "win32" ? "java.exe" : "java";
-  const candidate = join3(pluginRoot, "jre", "bin", executable);
+  const candidate = join4(pluginRoot, "jre", "bin", executable);
   return isFile(candidate) ? candidate : void 0;
 }
 var JavaLocator = class {
@@ -18812,9 +19153,9 @@ var JavaLocator = class {
   }
   /** True when the jar path exists and looks like a compiled jar. */
   bridgeReady(bridgeJar) {
-    if (!existsSync5(bridgeJar)) return false;
+    if (!existsSync6(bridgeJar)) return false;
     try {
-      return statSync4(bridgeJar).size > 256;
+      return statSync5(bridgeJar).size > 256;
     } catch {
       return false;
     }
@@ -18822,12 +19163,12 @@ var JavaLocator = class {
 };
 
 // src/host/jre.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync6, mkdtempSync, readdirSync as readdirSync2, renameSync as renameSync3, rmSync, statSync as statSync5 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync7, mkdirSync as mkdirSync6, mkdtempSync, readdirSync as readdirSync3, renameSync as renameSync3, rmSync, statSync as statSync6 } from "node:fs";
+import { join as join6 } from "node:path";
 
 // src/host/archive.ts
 import { chmodSync as chmodSync2, mkdirSync as mkdirSync5, symlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname5, isAbsolute, join as join4, relative, resolve as resolve2, sep } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute2, join as join5, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
 import { gunzipSync, inflateRawSync } from "node:zlib";
 var BLOCK = 512;
 var ZIP_LOCAL = 67324752;
@@ -18873,22 +19214,22 @@ function archivePath(raw) {
   return parts.join("/");
 }
 function writeEntry(destination, name, data, mode) {
-  const target = join4(destination, name);
+  const target = join5(destination, name);
   mkdirSync5(dirname5(target), { recursive: true });
   writeFileSync3(target, data);
   if (mode !== void 0 && mode !== 0 && process.platform !== "win32") chmodSync2(target, mode & 511);
 }
 function safeArchiveLink(destination, name, link) {
-  if (link === "" || isAbsolute(link) || /^[A-Za-z]:/.test(link)) return void 0;
+  if (link === "" || isAbsolute2(link) || /^[A-Za-z]:/.test(link)) return void 0;
   const linkParts = link.replace(/\\/g, "/").split("/");
   if (linkParts.filter((part) => part !== "" && part !== "." && part !== "..").some(isUnsafeWindowsPart)) return void 0;
-  const resolved = resolve2(dirname5(join4(destination, name)), link);
-  const inside = relative(destination, resolved);
-  if (isAbsolute(inside) || inside === ".." || inside.startsWith(`..${sep}`)) return void 0;
+  const resolved = resolve3(dirname5(join5(destination, name)), link);
+  const inside = relative2(destination, resolved);
+  if (isAbsolute2(inside) || inside === ".." || inside.startsWith(`..${sep2}`)) return void 0;
   return resolved;
 }
 function createLink(destination, name, link) {
-  const target = join4(destination, name);
+  const target = join5(destination, name);
   if (safeArchiveLink(destination, name, link) === void 0) return;
   mkdirSync5(dirname5(target), { recursive: true });
   try {
@@ -18932,7 +19273,7 @@ function extractZip(zip, destination) {
     const name = archivePath(rawName);
     if (name === void 0) continue;
     if (rawName.endsWith("/")) {
-      mkdirSync5(join4(destination, name), { recursive: true });
+      mkdirSync5(join5(destination, name), { recursive: true });
       continue;
     }
     if (localOffset + 30 > zip.length || zip.readUInt32LE(localOffset) !== ZIP_LOCAL) {
@@ -19033,7 +19374,7 @@ function extractTarGz(archive, destination) {
     pax = {};
     const target = archivePath(name);
     if (target === void 0) continue;
-    if (type === "5") mkdirSync5(join4(destination, target), { recursive: true });
+    if (type === "5") mkdirSync5(join5(destination, target), { recursive: true });
     else if (type === "2") createLink(destination, target, link);
     else if (type === "0" || type === "\0" || type === "7") writeEntry(destination, target, Buffer.from(body), mode);
   }
@@ -19102,29 +19443,29 @@ function resolveMirrorArchive(listing, name) {
   return url.origin === base.origin ? url.toString() : void 0;
 }
 function javaExecutablePath(directory, platform = process.platform) {
-  return join5(directory, "bin", platform === "win32" ? "java.exe" : "java");
+  return join6(directory, "bin", platform === "win32" ? "java.exe" : "java");
 }
-function isDirectory2(path) {
+function isDirectory3(path) {
   try {
-    return statSync5(path).isDirectory();
+    return statSync6(path).isDirectory();
   } catch {
     return false;
   }
 }
 function findRuntimeRoot(directory, platform = process.platform) {
-  if (existsSync6(javaExecutablePath(directory, platform))) return directory;
+  if (existsSync7(javaExecutablePath(directory, platform))) return directory;
   let entries = [];
   try {
-    entries = readdirSync2(directory);
+    entries = readdirSync3(directory);
   } catch {
     return void 0;
   }
   for (const entry of entries) {
-    const child = join5(directory, entry);
-    if (!isDirectory2(child)) continue;
-    if (existsSync6(javaExecutablePath(child, platform))) return child;
-    const bundle = join5(child, "Contents", "Home");
-    if (existsSync6(javaExecutablePath(bundle, platform))) return bundle;
+    const child = join6(directory, entry);
+    if (!isDirectory3(child)) continue;
+    if (existsSync7(javaExecutablePath(child, platform))) return child;
+    const bundle = join6(child, "Contents", "Home");
+    if (existsSync7(javaExecutablePath(bundle, platform))) return bundle;
   }
   return void 0;
 }
@@ -19148,7 +19489,7 @@ var JreManager = class {
   inFlight;
   /** True once a downloaded runtime sits at `<data>/jre/bin/java(.exe)`. */
   get installed() {
-    return existsSync6(javaExecutablePath(this.paths.jreDir));
+    return existsSync7(javaExecutablePath(this.paths.jreDir));
   }
   async install() {
     if (this.installed) return;
@@ -19160,10 +19501,10 @@ var JreManager = class {
     return task;
   }
   async performInstall() {
-    const tempDir = mkdtempSync(join5(this.paths.dataDir, ".jre-"));
+    const tempDir = mkdtempSync(join6(this.paths.dataDir, ".jre-"));
     try {
       const archive = await this.download();
-      const unpacked = join5(tempDir, "unpacked");
+      const unpacked = join6(tempDir, "unpacked");
       mkdirSync6(unpacked, { recursive: true });
       let root;
       try {
@@ -20216,9 +20557,59 @@ async function readObjects(deps, id, schema) {
 function errorText(error) {
   return error instanceof Error ? error.message : String(error);
 }
+function localRepoStatusOf(deps) {
+  const candidate = deps.drivers;
+  return typeof candidate.localRepoStatus === "function" ? candidate.localRepoStatus() : void 0;
+}
+function localRepoOf(deps) {
+  return localRepoStatusOf(deps) ?? resolveMavenLocalRepo(deps.config.settings());
+}
+var JAR_PART_PATTERN3 = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+var LOCAL_JARS_MAX = 8;
+function jarPartOf(record, key, max) {
+  const value = record[key];
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.length > max || !JAR_PART_PATTERN3.test(trimmed)) return void 0;
+  return trimmed;
+}
+function parseLocalCheckJars(value) {
+  if (!Array.isArray(value)) throw new DbError("invalid", "jars 必须是数组");
+  if (value.length < 1 || value.length > LOCAL_JARS_MAX) {
+    throw new DbError("invalid", `jars 必须包含 1-${LOCAL_JARS_MAX} 个坐标`);
+  }
+  return value.map((raw, index) => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new DbError("invalid", `第 ${index + 1} 个 jar 坐标必须是对象`);
+    }
+    const record = raw;
+    const group = jarPartOf(record, "group", 200);
+    const artifact = jarPartOf(record, "artifact", 200);
+    const version = jarPartOf(record, "version", 100);
+    const classifierRaw = record.classifier;
+    const classifier = classifierRaw === void 0 || classifierRaw === null ? void 0 : jarPartOf(record, "classifier", 100);
+    const invalidClassifier = classifierRaw !== void 0 && classifierRaw !== null && classifier === void 0;
+    if (group === void 0 || artifact === void 0 || version === void 0 || invalidClassifier) {
+      throw new DbError(
+        "invalid",
+        `非法的 Maven 坐标：${String(record.group ?? "")}:${String(record.artifact ?? "")}:${String(record.version ?? "")}`
+      );
+    }
+    return {
+      group,
+      artifact,
+      version,
+      ...classifier === void 0 ? {} : { classifier }
+    };
+  });
+}
+function resolvedDriverOfStatus(deps, status) {
+  return status.preset !== null ? deps.drivers.resolvePreset(status.preset) : deps.drivers.resolveCustom(status.id);
+}
 function envStatus(deps) {
   const settings = deps.config.settings();
   const java = deps.java.locate(settings.javaPath);
+  const mavenLocalRepo = localRepoStatusOf(deps);
   return {
     java,
     dataDir: deps.paths.dataDir,
@@ -20226,7 +20617,8 @@ function envStatus(deps) {
     bridgeJar: deps.paths.bridgeJar,
     bridgeBuilt: deps.java.bridgeReady(deps.paths.bridgeJar),
     pluginVersion: deps.paths.version,
-    platform: `${process.platform}-${process.arch}`
+    platform: `${process.platform}-${process.arch}`,
+    ...mavenLocalRepo === void 0 ? {} : { mavenLocalRepo }
   };
 }
 async function handle(deps, request, response, path) {
@@ -20587,6 +20979,53 @@ async function handle(deps, request, response, path) {
       sendJson(response, 200, { ok: true, data: status });
       return;
     }
+    case "/drivers/import-local": {
+      const rawId = data.driverId;
+      if (rawId !== void 0 && rawId !== null && typeof rawId !== "string") {
+        throw new DbError("invalid", "driverId 必须是字符串");
+      }
+      const driverId = typeof rawId === "string" ? rawId.trim() : "";
+      const statuses = deps.drivers.statuses();
+      const targets = [];
+      if (driverId !== "") {
+        const status = statuses.find((entry) => entry.id === driverId);
+        if (status === void 0) throw new DbError("not-found", `驱动不存在：${driverId}`);
+        targets.push(status);
+      } else {
+        for (const status of statuses) {
+          if (status.needsJava && status.jars.length > 0) targets.push(status);
+        }
+      }
+      const imported = [];
+      for (const status of targets) {
+        if (!status.needsJava || status.jars.length === 0) continue;
+        const resolved = resolvedDriverOfStatus(deps, status);
+        const results = await deps.drivers.importLocalJars(resolved.jars, true);
+        for (const result of results) {
+          imported.push({
+            driverId: status.id,
+            coordinates: result.jar.coordinates,
+            path: result.path,
+            source: result.source
+          });
+        }
+      }
+      sendJson(response, 200, {
+        ok: true,
+        data: {
+          repo: localRepoOf(deps),
+          drivers: deps.drivers.statuses(),
+          imported
+        }
+      });
+      return;
+    }
+    case "/drivers/local-check": {
+      const jars = parseLocalCheckJars(data.jars);
+      const result = deps.drivers.searchLocalJars(jars, true);
+      sendJson(response, 200, { ok: true, data: { repo: result.repo, matches: result.matches } });
+      return;
+    }
     case "/drivers/custom/save": {
       const driver = deps.config.upsertDriver(data.driver);
       sendJson(response, 200, { ok: true, data: { driver, drivers: deps.drivers.statuses() } });
@@ -20669,7 +21108,7 @@ function createRouteHandler(deps) {
 
 // src/host/sql.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { existsSync as existsSync7 } from "node:fs";
+import { existsSync as existsSync8 } from "node:fs";
 
 // src/shared/dialect.ts
 function sqlDialectOf(dialect) {
@@ -20879,13 +21318,13 @@ var BridgeClient = class {
     const child = this.child;
     if (child === void 0 || child.stdin.destroyed) return Promise.reject(new DbError("bridge", "Java 数据库桥未启动"));
     const id = `${++this.seq}`;
-    return new Promise((resolve3, reject) => {
+    return new Promise((resolve4, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new DbError("timeout", `数据库操作超时（${Math.round(timeoutMs / 1e3)} 秒）`, method));
       }, timeoutMs);
       timer.unref();
-      this.pending.set(id, { resolve: resolve3, reject, timer });
+      this.pending.set(id, { resolve: resolve4, reject, timer });
       const payload = `${JSON.stringify({ id, method, params })}
 `;
       child.stdin.write(payload, (error) => {
@@ -21560,6 +21999,7 @@ var SqlService = class {
     let driver;
     try {
       driver = this.drivers.resolveDriver(draft.driver, draft.customDriverId);
+      await this.drivers.ensureLocalJars?.(driver);
       this.drivers.assertJarsPresent(driver);
       const javaStatus = this.java.locate(this.config.settings().javaPath);
       if (!javaStatus.available) throw new DbError("java-missing", javaStatus.message ?? "未找到 Java");
@@ -21604,7 +22044,7 @@ var SqlService = class {
         (settings.connectTimeoutSec + 15) * 1e3
       );
       await bridge.request("disconnect", { connId: probeId }, 15e3).catch(() => void 0);
-      const note = fileDatabaseNote(driver.dialect, connection.database, existsSync7(connection.database));
+      const note = fileDatabaseNote(driver.dialect, connection.database, existsSync8(connection.database));
       return { ok: true, server, latencyMs: Date.now() - started, ...note === null ? {} : { note } };
     } catch (error) {
       if (this.bridge !== void 0 && driver !== void 0) {
@@ -21616,6 +22056,7 @@ var SqlService = class {
   async connect(connId) {
     const connection = this.requireConnection(connId);
     const driver = this.drivers.resolveDriver(connection.driver, connection.customDriverId);
+    await this.drivers.ensureLocalJars?.(driver);
     this.drivers.assertJarsPresent(driver);
     const epoch = (this.connectEpoch.get(connId) ?? 0) + 1;
     this.connectEpoch.set(connId, epoch);
@@ -21983,12 +22424,12 @@ ${lines.join("\n")}`;
 };
 
 // src/host/structure.ts
-import { existsSync as existsSync9, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5 } from "node:fs";
-import { dirname as dirname6, join as join7 } from "node:path";
+import { existsSync as existsSync10, readFileSync as readFileSync6, renameSync as renameSync5, writeFileSync as writeFileSync5 } from "node:fs";
+import { dirname as dirname6, join as join8 } from "node:path";
 
 // src/host/descriptioncache.ts
-import { appendFileSync, existsSync as existsSync8, mkdirSync as mkdirSync7, readFileSync as readFileSync4, renameSync as renameSync4, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join6 } from "node:path";
+import { appendFileSync, existsSync as existsSync9, mkdirSync as mkdirSync7, readFileSync as readFileSync5, renameSync as renameSync4, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join7 } from "node:path";
 var ENTRY_PREFIX = "d";
 function cacheKey(schema, table) {
   return `${schema.length}:${schema}:${table}`;
@@ -22010,18 +22451,18 @@ var DescriptionCache = class {
   appended = /* @__PURE__ */ new Map();
   timer;
   file(connectionId) {
-    return join6(this.dir, `${connectionId}.ndjson`);
+    return join7(this.dir, `${connectionId}.ndjson`);
   }
   ensure(connectionId) {
     const existing = this.entries.get(connectionId);
     if (existing !== void 0) return existing;
     const map = /* @__PURE__ */ new Map();
     const file = this.file(connectionId);
-    if (existsSync8(file)) {
+    if (existsSync9(file)) {
       let skipped = 0;
       let raw = "";
       try {
-        raw = readFileSync4(file, "utf8");
+        raw = readFileSync5(file, "utf8");
       } catch (error) {
         this.log(`描述缓存读取失败，忽略：${errorText2(error)}`);
       }
@@ -22302,7 +22743,7 @@ var StructureStore = class {
   constructor(file, log2) {
     this.file = file;
     this.log = log2;
-    this.descriptions = new DescriptionCache(join7(dirname6(file), "descriptions"), log2);
+    this.descriptions = new DescriptionCache(join8(dirname6(file), "descriptions"), log2);
     this.load();
   }
   file;
@@ -22315,9 +22756,9 @@ var StructureStore = class {
   /** Descriptions grow large, so they live in per-connection append logs. */
   descriptions;
   load() {
-    if (!existsSync9(this.file)) return;
+    if (!existsSync10(this.file)) return;
     try {
-      const raw = JSON.parse(readFileSync5(this.file, "utf8"));
+      const raw = JSON.parse(readFileSync6(this.file, "utf8"));
       const next = {};
       for (const [connectionId, value] of Object.entries(raw)) {
         if (value === null || typeof value !== "object") continue;
@@ -22578,6 +23019,14 @@ function objectArg(args, name) {
   if (value === void 0 || value === null) return void 0;
   if (typeof value !== "object" || Array.isArray(value)) throw new DbError("invalid", `参数 ${name} 必须是对象`);
   return value;
+}
+function jarRefOf(jar) {
+  return {
+    group: jar.group,
+    artifact: jar.artifact,
+    version: jar.version,
+    ...jar.classifier === void 0 ? {} : { classifier: jar.classifier }
+  };
 }
 function resolveConnection(config, reference) {
   const direct = config.connection(reference);
@@ -23217,7 +23666,7 @@ function createDatabaseTools(deps) {
     }),
     tool({
       name: "db_download_driver",
-      description: "Download the JDBC driver jars for a preset (mysql, oracle, dameng, postgres, oceanbase-mysql, oceanbase-oracle) or a custom driver into the plugin data directory. Needed before a JDBC connection can be opened.",
+      description: "Prepare the JDBC driver jars for a preset (mysql, oracle, dameng, postgres, oceanbase-mysql, oceanbase-oracle) or a custom driver in the plugin data directory. When local search is enabled, matching jars are first imported from the local Maven repository (~/.m2, configurable) and Gradle module cache; only missing jars are downloaded from the configured Maven mirror. Needed before a JDBC connection can be opened.",
       parameters: {
         type: "object",
         properties: {
@@ -23235,6 +23684,103 @@ function createDatabaseTools(deps) {
           const resolved = status.preset !== null ? deps.drivers.resolvePreset(status.preset) : deps.drivers.resolveCustom(status.id);
           const jars = await deps.drivers.ensureJars(resolved);
           return { driverId, needsJava: true, jars, dataDir: deps.paths.dataDir };
+        } catch (error) {
+          return fail2(error);
+        }
+      }
+    }),
+    tool({
+      name: "db_search_local_drivers",
+      description: "Search the user's local Maven repository (~/.m2, configurable) and Gradle module cache for JDBC driver jars. Pass a driver id (preset or custom) to search its configured coordinates, coordinates to search arbitrary group:artifact:version[:classifier] entries, or neither to search every configured driver. Reports matches by default; pass import=true to copy matched jars into the plugin data directory.",
+      parameters: {
+        type: "object",
+        properties: {
+          driver: { type: "string", description: "Preset id or custom driver id whose configured coordinates should be searched." },
+          coordinates: {
+            type: "array",
+            items: { type: "string" },
+            description: "Maven coordinates to search, each as group:artifact:version[:classifier]."
+          },
+          import: { type: "boolean", description: "Copy matched jars into the plugin data directory (default false)." }
+        },
+        required: []
+      },
+      timeoutMs: 12e4,
+      execute: async (args) => {
+        try {
+          const driverId = (maybeText(args, "driver") ?? "").trim();
+          const rawCoordinates = args.coordinates;
+          let explicitCoordinates;
+          if (rawCoordinates !== void 0 && rawCoordinates !== null) {
+            if (!Array.isArray(rawCoordinates)) throw new DbError("invalid", "coordinates 必须是字符串数组");
+            explicitCoordinates = rawCoordinates.map((entry) => {
+              if (typeof entry !== "string") throw new DbError("invalid", `非法的 Maven 坐标：${String(entry)}`);
+              const parsed = parseJarCoordinates(entry);
+              if (parsed === void 0) throw new DbError("invalid", `非法的 Maven 坐标：${entry}`);
+              return parsed;
+            });
+          }
+          const targets = [];
+          if (driverId !== "") {
+            const status = deps.drivers.statuses().find((entry) => entry.id === driverId);
+            if (status === void 0) throw new DbError("not-found", `驱动不存在：${driverId}`);
+            for (const jar of status.jars) targets.push({ jar: jarRefOf(jar), driverId });
+          }
+          if (explicitCoordinates !== void 0 && explicitCoordinates.length > 0) {
+            for (const jar of explicitCoordinates) targets.push({ jar });
+          }
+          if (driverId === "" && (explicitCoordinates === void 0 || explicitCoordinates.length === 0)) {
+            for (const id of PRESET_ORDER) {
+              const preset = PRESETS[id];
+              if (preset.jar !== void 0) targets.push({ jar: jarRefOf(preset.jar), driverId: preset.id });
+            }
+            for (const driver of deps.config.get().drivers) {
+              for (const jar of driver.jars) targets.push({ jar: jarRefOf(jar), driverId: driver.id });
+            }
+          }
+          const seen = /* @__PURE__ */ new Set();
+          const unique = [];
+          for (const target of targets) {
+            const coordinates = jarCoordinates(target.jar);
+            if (seen.has(coordinates)) continue;
+            seen.add(coordinates);
+            unique.push(target);
+          }
+          const search = deps.drivers.searchLocalJars(unique.map((target) => target.jar), true);
+          const matchByCoordinates = /* @__PURE__ */ new Map();
+          for (const match of search.matches) {
+            if (!match.found) continue;
+            if (!matchByCoordinates.has(match.coordinates)) matchByCoordinates.set(match.coordinates, match);
+          }
+          const found = [];
+          const missing = [];
+          const imported = [];
+          const shouldImport = args.import === true;
+          for (const target of unique) {
+            const coordinates = jarCoordinates(target.jar);
+            const match = matchByCoordinates.get(coordinates);
+            if (match === void 0) {
+              missing.push({ coordinates, ...target.driverId === void 0 ? {} : { driverId: target.driverId } });
+              continue;
+            }
+            let wasImported = false;
+            if (shouldImport) {
+              const status = await deps.drivers.importLocalJar(target.jar, true);
+              if (status !== void 0) {
+                wasImported = true;
+                imported.push(coordinates);
+              }
+            }
+            found.push({
+              coordinates,
+              ...match.path === void 0 ? {} : { path: match.path },
+              ...match.source === void 0 ? {} : { source: match.source },
+              ...match.sizeBytes === void 0 ? {} : { sizeBytes: match.sizeBytes },
+              ...target.driverId === void 0 ? {} : { driverId: target.driverId },
+              imported: wasImported
+            });
+          }
+          return { repo: search.repo, found, missing, imported };
         } catch (error) {
           return fail2(error);
         }
@@ -23337,8 +23883,8 @@ async function invokeRoute(deps, path, body = {}) {
     headers: { "content-type": "application/json" }
   });
   let resolveResponse;
-  const responseDone = new Promise((resolve3) => {
-    resolveResponse = resolve3;
+  const responseDone = new Promise((resolve4) => {
+    resolveResponse = resolve4;
   });
   let status = 200;
   let finished = false;
@@ -23408,9 +23954,9 @@ function log(message) {
 `);
 }
 function readVersion2(root) {
-  for (const relative2 of [".zcode-plugin/plugin.json", "package.json"]) {
+  for (const relative3 of [".zcode-plugin/plugin.json", "package.json"]) {
     try {
-      const parsed = JSON.parse(readFileSync6(join8(root, relative2), "utf8"));
+      const parsed = JSON.parse(readFileSync7(join9(root, relative3), "utf8"));
       if (typeof parsed.version === "string" && parsed.version !== "") return parsed.version;
     } catch {
     }

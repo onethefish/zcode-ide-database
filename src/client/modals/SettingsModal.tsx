@@ -11,11 +11,13 @@ export interface SettingsModalProps {
   drivers: DriverStatus[]
   saving: boolean
   downloading: string
+  searchingLocal?: boolean
   downloadingJava: boolean
   onClose: () => void
   onSave: (settings: DbSettings) => void
   onRefresh: () => void
   onDownload: (driverId: string) => void
+  onSearchLocal?: () => void
   onDownloadJava: () => void
   onAddCustomDriver: () => void
   onEditCustomDriver: (driver: DriverStatus) => void
@@ -32,10 +34,12 @@ export function SettingsModal(props: SettingsModalProps): ReactElement | null {
         drivers={props.drivers}
         saving={props.saving}
         downloading={props.downloading}
+        searchingLocal={props.searchingLocal}
         downloadingJava={props.downloadingJava}
         onSave={props.onSave}
         onRefresh={props.onRefresh}
         onDownload={props.onDownload}
+        onSearchLocal={props.onSearchLocal}
         onDownloadJava={props.onDownloadJava}
         onAddCustomDriver={props.onAddCustomDriver}
         onEditCustomDriver={props.onEditCustomDriver}

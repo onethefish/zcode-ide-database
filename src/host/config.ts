@@ -33,6 +33,8 @@ export const DEFAULT_SETTINGS: DbSettings = {
   connectTimeoutSec: 10,
   javaPath: '',
   mavenMirror: 'central',
+  mavenLocalRepo: '',
+  mavenLocalSearch: true,
   allowAgentWrites: false,
   redisScanCount: 200,
   confirmDestructive: true,
@@ -60,6 +62,8 @@ export const SETTING_KEYS: (keyof DbSettings)[] = [
   'connectTimeoutSec',
   'javaPath',
   'mavenMirror',
+  'mavenLocalRepo',
+  'mavenLocalSearch',
   'allowAgentWrites',
   'redisScanCount',
   'confirmDestructive',
@@ -332,6 +336,12 @@ export class ConfigStore {
             break
           case 'mavenMirror':
             settings.mavenMirror = value === 'aliyun' ? 'aliyun' : settings.mavenMirror
+            break
+          case 'mavenLocalRepo':
+            settings.mavenLocalRepo = typeof value === 'string' ? value.trim().slice(0, 1024) : settings.mavenLocalRepo
+            break
+          case 'mavenLocalSearch':
+            settings.mavenLocalSearch = value !== false
             break
           case 'allowAgentWrites':
             settings.allowAgentWrites = value === true
@@ -708,6 +718,13 @@ export class ConfigStore {
         case 'mavenMirror':
           if (value !== 'central' && value !== 'aliyun') throw new DbError('invalid', 'Maven 镜像只能是 central 或 aliyun')
           next.mavenMirror = value
+          break
+        case 'mavenLocalRepo':
+          next.mavenLocalRepo = asString(value, '本地 Maven 仓库', 1024)
+          break
+        case 'mavenLocalSearch':
+          if (typeof value !== 'boolean') throw new DbError('invalid', 'mavenLocalSearch 必须是布尔值')
+          next.mavenLocalSearch = value
           break
         case 'allowAgentWrites':
           if (typeof value !== 'boolean') throw new DbError('invalid', 'allowAgentWrites 必须是布尔值')

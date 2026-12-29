@@ -83,7 +83,8 @@ zcode plugins install zcode-ide-database@zcode-ide-database-marketplace --scope 
    - SQLite 只需要填写数据库文件路径（文件不存在时会新建空库）。
    - 密码保存在插件本地密钥存储中，不会写入 `connections.json`，也不会在 Agent 工具结果中回显。
 2. **准备 Java 与驱动（仅 JDBC 数据库）**：
-   - 首次连接 JDBC 数据库时如果缺少驱动 jar，面板会提示下载；也可以打开工具栏 **设置 → 预置驱动** 提前下载。驱动会从 Maven Central（或设置里的阿里云镜像）下载到插件数据目录，并校验 `.sha1`。
+   - 插件会优先检索本机驱动：默认自动探测本地 Maven 仓库（`~/.m2/settings.xml` 的 `<localRepository>`，否则 `~/.m2/repository`）和 Gradle 模块缓存（`~/.gradle/caches/modules-2/files-2.1`），命中目标 Maven 坐标时直接复制到插件数据目录，无需联网。也可以在工具栏 **设置 → 查询与安全** 中填写自定义本地 Maven 仓库路径，或关闭「自动从本地 Maven / Gradle 仓库检索驱动」。
+   - 没有本地缓存时，驱动会从 Maven Central（或设置里的阿里云镜像）下载到插件数据目录，并校验 `.sha1`。也可以在 **设置 → 预置驱动** 点击 **检索本地仓库** 手动扫描并导入。
    - 如果提示没有 Java，打开工具栏 **设置 → 运行环境**，可以查看已检测到的 Java，或点击 **下载 Java** 把 Eclipse Temurin JRE 下载到插件数据目录；也可以手动填写 Java 可执行文件路径。
    - Redis 连接不需要 Java 和 JDBC 驱动。
 3. **连接并浏览**：点击数据源连接；展开 schema、表、视图等对象。单击对象查看列和索引，双击表打开数据网格；可以排序、筛选、分页、复制单元格、导出 CSV / JSON / SQL / Markdown、查看 DDL。
@@ -96,17 +97,17 @@ zcode plugins install zcode-ide-database@zcode-ide-database-marketplace --scope 
 | 功能 | 说明 |
 | --- | --- |
 | 数据源树 | 管理连接（新建、编辑、删除到回收站、恢复、彻底删除、排序），浏览 schema、表、视图、存储过程、函数、序列和触发器，显示表注释，支持离线结构缓存和对象过滤 |
-| 连接与驱动 | 预置常见数据库与自定义 JDBC 驱动，配置连接参数、只读标记与额外 JDBC 属性；查看 Java 环境与驱动状态，按需下载驱动 |
+| 连接与驱动 | 预置常见数据库与自定义 JDBC 驱动，配置连接参数、只读标记与额外 JDBC 属性；查看 Java 环境与驱动状态，自动检索本地 Maven 仓库 / Gradle 缓存或按需在线下载驱动 |
 | 表数据网格 | 排序、筛选、分页、列显示/隐藏/排序/宽度调整、单元格完整值查看、DDL 查看、复制行/单元格、自动刷新、导出 |
 | SQL 查询控制台 | SQL 编辑与自动补全、多语句执行、分页结果、执行计划、事务、历史与收藏、导出、取消执行 |
 | Redis | 键扫描、类型过滤、键值查看（string/hash/list/set/zset/stream）、TTL、原始命令与只读保护 |
-| Agent 工具 | 16 个 `db_*` MCP 工具，支持连接管理、结构浏览、SQL 查询、执行计划与 Redis 操作 |
+| Agent 工具 | 17 个 `db_*` MCP 工具，支持连接管理、结构浏览、SQL 查询、执行计划、驱动检索与 Redis 操作 |
 | 技能与命令 | 内置 `zcode-database` 技能和 `/database` 命令，帮助 Agent 选择正确的数据库工具 |
 | 界面 | 跟随 ZCode 浅色/深色主题和界面语言；单个数据库视图内可同时打开多个表标签和查询控制台标签 |
 
 ## Agent 工具
 
-本插件向 Agent 提供以下 **Agent 工具（MCP）**：16 个 `db_*` 工具，与数据库面板共享连接配置：
+本插件向 Agent 提供以下 **Agent 工具（MCP）**：17 个 `db_*` 工具，与数据库面板共享连接配置：
 
 | 工具 | 用途 |
 | --- | --- |
@@ -125,7 +126,8 @@ zcode plugins install zcode-ide-database@zcode-ide-database-marketplace --scope 
 | `db_redis_scan` | 扫描 Redis 键 |
 | `db_redis_inspect` | 查看 Redis 键的值、类型和 TTL |
 | `db_redis_command` | 执行 Redis 命令（受只读保护限制） |
-| `db_download_driver` | 下载指定数据库的 JDBC 驱动 jar |
+| `db_download_driver` | 准备指定数据库的 JDBC 驱动 jar：先检索本地 Maven / Gradle 缓存，命中则导入，否则在线下载 |
+| `db_search_local_drivers` | 检索本地 Maven 仓库与 Gradle 缓存中的驱动 jar（可传驱动 id、Maven 坐标，或 `import: true` 直接导入） |
 
 使用方式：
 
@@ -147,6 +149,7 @@ zcode plugins install zcode-ide-database@zcode-ide-database-marketplace --scope 
 
 - **网络连接**：
   - 数据库连接由本机 Java 桥或 Redis 客户端直接连到你配置的数据库地址。
+  - 驱动检索只读访问本机 Maven 仓库（默认 `~/.m2`）与 Gradle 缓存（默认 `~/.gradle/caches`），只复制命中坐标的 jar 到插件数据目录，不会修改或删除仓库内容，也不会上传路径信息。
   - 驱动下载只访问 Maven Central 或阿里云 Maven 镜像。
   - Java 运行环境下载只访问清华 TUNA 镜像或 Adoptium 官方接口。
   - Agent 工具查询和面板操作不会上传用量、数据或连接信息；插件没有内置遥测或账号服务。
@@ -166,7 +169,7 @@ zcode plugins install zcode-ide-database@zcode-ide-database-marketplace --scope 
 JDBC 连接需要 Java 8+。打开面板工具栏 **设置 → 运行环境**，点击 **下载 Java**（安装到插件数据目录），或在「Java 可执行文件」中填写已有的 `java` 路径。插件也会检查 `JAVA_HOME`、`PATH` 以及常见 JDK 目录；如果 ZCode 的受限运行环境没有传入某个自建 JDK 路径，请直接在面板设置里指定。
 
 **驱动下载失败？**
-检查网络或 ZCode 设置中的 HTTP 代理；在面板 **设置 → Maven 镜像** 中也可以切换为阿里云镜像后重试。企业内网无法访问外网时，可以手动准备对应 JDBC 驱动 jar 后通过自定义驱动配置使用。
+先确认 **设置 → 预置驱动 → 检索本地仓库** 是否能从本机 Maven / Gradle 缓存找到所需驱动；若仍需要在线下载，检查网络或 ZCode 设置中的 HTTP 代理，并在面板 **设置 → 查询与安全 → Maven 镜像** 中切换为阿里云镜像后重试。企业内网无法访问外网时，可以在 **本地 Maven 仓库** 里填写已准备好的本地仓库目录，或手动准备对应 JDBC 驱动 jar 后通过自定义驱动配置使用。
 
 **Agent 为什么没有调用数据库工具？**
 安装或更新插件后，请 **新建一个任务**（旧任务可能保留旧的工具目录），并确认插件在「设置 → 插件」中已启用。也可以先在任务里明确说「调用数据库工具列出数据库连接」。如果工具列表为空，检查 ZCode 的 MCP 状态并重新加载扩展。

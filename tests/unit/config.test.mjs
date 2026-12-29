@@ -480,6 +480,60 @@ describe('ConfigStore', () => {
     expect(config.visibleRedisDbs()['conn-1']).toEqual([0])
   })
 
+  it('defaults local Maven search on and validates/persists the new settings', () => {
+    const { config, dir } = store()
+    expect(config.snapshot().settings).toMatchObject({ mavenLocalRepo: '', mavenLocalSearch: true })
+
+    expect(() => config.updateSettings({ mavenLocalSearch: 'yes' })).toThrow(/mavenLocalSearch 必须是布尔值/)
+    expect(() => config.updateSettings({ mavenLocalRepo: 'x'.repeat(1025) })).toThrow(/本地 Maven 仓库/)
+
+    config.updateSettings({ mavenLocalRepo: '  D:/m2-repo  ', mavenLocalSearch: false })
+    expect(config.snapshot().settings).toMatchObject({ mavenLocalRepo: 'D:/m2-repo', mavenLocalSearch: false })
+    config.updateSettings({ mavenLocalRepo: '' })
+    expect(config.snapshot().settings.mavenLocalRepo).toBe('')
+
+    const reloaded = new ConfigStore(join(dir, 'connections.json'), new SecretStore(join(dir, 'secrets.json')))
+    reloaded.load()
+    expect(reloaded.snapshot().settings).toMatchObject({ mavenLocalRepo: '', mavenLocalSearch: false })
+  })
+
+  it('hydrates local Maven settings leniently', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dshdb-config-'))
+    dirs.push(dir)
+    const file = join(dir, 'connections.json')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        connections: [],
+        trash: [],
+        drivers: [],
+        settings: { mavenLocalRepo: `  ${'r'.repeat(1100)}  `, mavenLocalSearch: false },
+      }),
+    )
+    const config = new ConfigStore(file, new SecretStore(join(dir, 'secrets.json')))
+    config.load()
+    expect(config.snapshot().settings.mavenLocalRepo).toBe('r'.repeat(1024))
+    expect(config.snapshot().settings.mavenLocalSearch).toBe(false)
+
+    const invalidDir = mkdtempSync(join(tmpdir(), 'dshdb-config-'))
+    dirs.push(invalidDir)
+    const invalidFile = join(invalidDir, 'connections.json')
+    writeFileSync(
+      invalidFile,
+      JSON.stringify({
+        version: 1,
+        connections: [],
+        trash: [],
+        drivers: [],
+        settings: { mavenLocalRepo: 42, mavenLocalSearch: 'no' },
+      }),
+    )
+    const fallback = new ConfigStore(invalidFile, new SecretStore(join(invalidDir, 'secrets.json')))
+    fallback.load()
+    expect(fallback.snapshot().settings).toMatchObject({ mavenLocalRepo: '', mavenLocalSearch: true })
+  })
+
   it('drops picker entries when a connection is purged or the trash is emptied', () => {
     const { config } = store()
     const first = config.saveConnection({ name: 'One', driver: 'mysql', host: 'h', user: 'u', database: 'app' })

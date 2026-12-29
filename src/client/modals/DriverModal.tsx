@@ -2,10 +2,11 @@ import { t, translateMessage, useLocale } from '../i18n'
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { SQL_DIALECT_LABEL } from '../../shared/presets'
 import { sqlDialectOf } from '../../shared/dialect'
-import type { DriverStatus, JarRef, SqlDialect } from '../../shared/types'
+import type { DriverStatus, JarRef, LocalJarMatch, SqlDialect } from '../../shared/types'
 import { api } from '../api'
 import { copyText } from '../colmenu'
-import { DatabaseIcon } from '../icons'
+import { formatBytes } from '../format'
+import { DatabaseIcon, IndexIcon } from '../icons'
 import { Banner, Button, Field, Modal, Select, TextArea, TextInput } from '../ui'
 
 export interface DriverModalProps {
@@ -55,13 +56,22 @@ export function DriverModal(props: DriverModalProps): ReactElement | null {
   const [jarsText, setJarsText] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [localMatches, setLocalMatches] = useState<LocalJarMatch[] | null>(null)
+  const [localCheckError, setLocalCheckError] = useState('')
+  const [localChecking, setLocalChecking] = useState(false)
   // A save in flight must not close a different driver modal opened later.
   const requestRef = useRef(0)
+  // A local check must not overwrite results after the input changed or the modal reopened.
+  const localRequestRef = useRef(0)
 
   useEffect(() => {
     requestRef.current += 1
+    localRequestRef.current += 1
     setError('')
     setSaving(false)
+    setLocalMatches(null)
+    setLocalCheckError('')
+    setLocalChecking(false)
     if (!props.open) return
     const editing = props.editing
     if (editing) {
@@ -80,6 +90,37 @@ export function DriverModal(props: DriverModalProps): ReactElement | null {
   }, [props.open, props.editing])
 
   if (!props.open) return null
+
+  const clearLocalResults = (): void => {
+    localRequestRef.current += 1
+    setLocalMatches(null)
+    setLocalCheckError('')
+    setLocalChecking(false)
+  }
+
+  const checkLocal = async () => {
+    const jars = parseJars(jarsText)
+    if (jars.length === 0) {
+      setError(t("请至少填写一行 Maven 坐标：group:artifact:version"))
+      return
+    }
+    const request = ++localRequestRef.current
+    setLocalChecking(true)
+    setLocalCheckError('')
+    setLocalMatches(null)
+    try {
+      const result = await api.checkLocalDrivers(jars)
+      if (localRequestRef.current !== request) return
+      setLocalMatches(result.matches)
+    } catch (cause) {
+      if (localRequestRef.current === request) {
+        setLocalMatches(null)
+        setLocalCheckError(errorText(cause))
+      }
+    } finally {
+      if (localRequestRef.current === request) setLocalChecking(false)
+    }
+  }
 
   const save = async () => {
     if (name.trim() === '') {
@@ -182,10 +223,60 @@ export function DriverModal(props: DriverModalProps): ReactElement | null {
           >
             <TextArea
               value={jarsText}
-              onChange={(event) => { setJarsText(event.target.value); setError('') }}
+              onChange={(event) => {
+                setJarsText(event.target.value)
+                setError('')
+                clearLocalResults()
+              }}
               placeholder={'com.example:example-jdbc:1.0.0'}
               style={{ minHeight: 84 }}
             />
+            <div className="dshdb-inline" style={{ marginTop: 6 }}>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<IndexIcon size={12} />}
+                loading={localChecking}
+                disabled={localChecking}
+                onClick={(event) => {
+                  event.preventDefault()
+                  void checkLocal()
+                }}
+              >
+                {t("检索本地仓库")}
+              </Button>
+            </div>
+            {localCheckError ? <span className="dshdb-field-error">{localCheckError}</span> : null}
+            {localMatches !== null ? (
+              <div className="dshdb-list" style={{ marginTop: 4 }}>
+                {localMatches.map((match) => (
+                  <div
+                    className="dshdb-file-row"
+                    key={match.coordinates}
+                    title={match.path ?? match.coordinates}
+                  >
+                    <span className="dshdb-dot" data-tone={match.found ? 'success' : 'warn'} />
+                    <span className="dshdb-mono">{match.coordinates}</span>
+                    <span className="dshdb-muted">
+                      {match.found
+                        ? [
+                            t("已在本地仓库找到"),
+                            match.path,
+                            match.source === 'local-gradle'
+                              ? t("本地 Gradle 缓存")
+                              : match.source === 'local-maven'
+                                ? t("本地 Maven 仓库")
+                                : undefined,
+                            match.sizeBytes === undefined ? undefined : formatBytes(match.sizeBytes),
+                          ]
+                            .filter((part): part is string => part !== undefined && part !== '')
+                            .join(' · ')
+                        : t("本地仓库未找到")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </Field>
         </div>
         {error ? (

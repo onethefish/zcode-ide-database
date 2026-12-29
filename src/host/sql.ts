@@ -913,6 +913,7 @@ export class SqlService {
     let driver: ResolvedJdbcDriver | undefined
     try {
       driver = this.drivers.resolveDriver(draft.driver, draft.customDriverId)
+      await this.drivers.ensureLocalJars?.(driver)
       this.drivers.assertJarsPresent(driver)
       const javaStatus = this.java.locate(this.config.settings().javaPath)
       if (!javaStatus.available) throw new DbError('java-missing', javaStatus.message ?? '未找到 Java')
@@ -970,6 +971,7 @@ export class SqlService {
   async connect(connId: string): Promise<ServerInfo> {
     const connection = this.requireConnection(connId)
     const driver = this.drivers.resolveDriver(connection.driver, connection.customDriverId)
+    await this.drivers.ensureLocalJars?.(driver)
     this.drivers.assertJarsPresent(driver)
     // Claim the connect epoch before ANY await. disconnect() bumps this same
     // epoch to invalidate an in-flight connect; if we computed it after the

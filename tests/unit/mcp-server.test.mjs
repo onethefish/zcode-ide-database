@@ -66,7 +66,7 @@ function startServer() {
 }
 
 describe('MCP stdio server', () => {
-  it('handshakes and exposes the 16 database tools', async () => {
+  it('handshakes and exposes the 17 database tools', async () => {
     const { call } = startServer()
     const init = await call('initialize', {
       protocolVersion: '2024-11-05',
@@ -91,6 +91,7 @@ describe('MCP stdio server', () => {
       'db_redis_inspect',
       'db_redis_scan',
       'db_refresh_connection',
+      'db_search_local_drivers',
       'db_test_connection',
       'db_update_connection',
     ])

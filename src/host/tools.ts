@@ -7,8 +7,9 @@ import { DbError, errorMessage } from './errors.js'
 import type { PluginPaths } from './paths.js'
 import type { StructureStore } from './structure.js'
 import type { DescriptionPrefetcher } from './prefetch.js'
-import type { ConnectionConfig, ObjectKind, PresetId, SqlDialect } from '../shared/types.js'
-import { PRESETS, PRESET_ORDER } from '../shared/presets.js'
+import type { ConnectionConfig, JarRef, LocalJarMatch, ObjectKind, PresetId, SqlDialect } from '../shared/types.js'
+import { jarCoordinates, PRESETS, PRESET_ORDER } from '../shared/presets.js'
+import { parseJarCoordinates } from './mavenlocal.js'
 
 export interface ToolDeps {
   config: ConfigStore
@@ -63,6 +64,16 @@ function objectArg(args: Record<string, unknown>, name: string): Record<string, 
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'object' || Array.isArray(value)) throw new DbError('invalid', `参数 ${name} 必须是对象`)
   return value as Record<string, unknown>
+}
+
+/** Keep only the coordinate fields of a JarStatus/JarRef. */
+function jarRefOf(jar: JarRef): JarRef {
+  return {
+    group: jar.group,
+    artifact: jar.artifact,
+    version: jar.version,
+    ...(jar.classifier === undefined ? {} : { classifier: jar.classifier }),
+  }
 }
 
 function resolveConnection(config: ConfigStore, reference: string): ConnectionConfig {
@@ -786,7 +797,7 @@ export function createDatabaseTools(deps: ToolDeps): DatabaseToolDefinition[] {
     tool({
       name: 'db_download_driver',
       description:
-        'Download the JDBC driver jars for a preset (mysql, oracle, dameng, postgres, oceanbase-mysql, oceanbase-oracle) or a custom driver into the plugin data directory. Needed before a JDBC connection can be opened.',
+        'Prepare the JDBC driver jars for a preset (mysql, oracle, dameng, postgres, oceanbase-mysql, oceanbase-oracle) or a custom driver in the plugin data directory. When local search is enabled, matching jars are first imported from the local Maven repository (~/.m2, configurable) and Gradle module cache; only missing jars are downloaded from the configured Maven mirror. Needed before a JDBC connection can be opened.',
       parameters: {
         type: 'object',
         properties: {
@@ -805,6 +816,116 @@ export function createDatabaseTools(deps: ToolDeps): DatabaseToolDefinition[] {
             status.preset !== null ? deps.drivers.resolvePreset(status.preset as PresetId) : deps.drivers.resolveCustom(status.id)
           const jars = await deps.drivers.ensureJars(resolved)
           return { driverId, needsJava: true, jars, dataDir: deps.paths.dataDir }
+        } catch (error) {
+          return fail(error)
+        }
+      },
+    }),
+
+    tool({
+      name: 'db_search_local_drivers',
+      description:
+        'Search the user\'s local Maven repository (~/.m2, configurable) and Gradle module cache for JDBC driver jars. Pass a driver id (preset or custom) to search its configured coordinates, coordinates to search arbitrary group:artifact:version[:classifier] entries, or neither to search every configured driver. Reports matches by default; pass import=true to copy matched jars into the plugin data directory.',
+      parameters: {
+        type: 'object',
+        properties: {
+          driver: { type: 'string', description: 'Preset id or custom driver id whose configured coordinates should be searched.' },
+          coordinates: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Maven coordinates to search, each as group:artifact:version[:classifier].',
+          },
+          import: { type: 'boolean', description: 'Copy matched jars into the plugin data directory (default false).' },
+        },
+        required: [],
+      },
+      timeoutMs: 120_000,
+      execute: async (args) => {
+        try {
+          const driverId = (maybeText(args, 'driver') ?? '').trim()
+          const rawCoordinates = args.coordinates
+          let explicitCoordinates: JarRef[] | undefined
+          if (rawCoordinates !== undefined && rawCoordinates !== null) {
+            if (!Array.isArray(rawCoordinates)) throw new DbError('invalid', 'coordinates 必须是字符串数组')
+            explicitCoordinates = rawCoordinates.map((entry) => {
+              if (typeof entry !== 'string') throw new DbError('invalid', `非法的 Maven 坐标：${String(entry)}`)
+              const parsed = parseJarCoordinates(entry)
+              if (parsed === undefined) throw new DbError('invalid', `非法的 Maven 坐标：${entry}`)
+              return parsed
+            })
+          }
+
+          const targets: Array<{ jar: JarRef; driverId?: string }> = []
+          if (driverId !== '') {
+            const status = deps.drivers.statuses().find((entry) => entry.id === driverId)
+            if (status === undefined) throw new DbError('not-found', `驱动不存在：${driverId}`)
+            for (const jar of status.jars) targets.push({ jar: jarRefOf(jar), driverId })
+          }
+          if (explicitCoordinates !== undefined && explicitCoordinates.length > 0) {
+            for (const jar of explicitCoordinates) targets.push({ jar })
+          }
+          if (driverId === '' && (explicitCoordinates === undefined || explicitCoordinates.length === 0)) {
+            for (const id of PRESET_ORDER) {
+              const preset = PRESETS[id]
+              if (preset.jar !== undefined) targets.push({ jar: jarRefOf(preset.jar), driverId: preset.id })
+            }
+            for (const driver of deps.config.get().drivers) {
+              for (const jar of driver.jars) targets.push({ jar: jarRefOf(jar), driverId: driver.id })
+            }
+          }
+
+          // Deduplicate coordinates while keeping the first driver id.
+          const seen = new Set<string>()
+          const unique: Array<{ jar: JarRef; driverId?: string }> = []
+          for (const target of targets) {
+            const coordinates = jarCoordinates(target.jar)
+            if (seen.has(coordinates)) continue
+            seen.add(coordinates)
+            unique.push(target)
+          }
+
+          const search = deps.drivers.searchLocalJars(unique.map((target) => target.jar), true)
+          const matchByCoordinates = new Map<string, LocalJarMatch>()
+          for (const match of search.matches) {
+            if (!match.found) continue
+            if (!matchByCoordinates.has(match.coordinates)) matchByCoordinates.set(match.coordinates, match)
+          }
+          const found: Array<{
+            coordinates: string
+            path?: string
+            source?: 'local-maven' | 'local-gradle'
+            sizeBytes?: number
+            driverId?: string
+            imported: boolean
+          }> = []
+          const missing: Array<{ coordinates: string; driverId?: string }> = []
+          const imported: string[] = []
+          const shouldImport = args.import === true
+          for (const target of unique) {
+            const coordinates = jarCoordinates(target.jar)
+            const match = matchByCoordinates.get(coordinates)
+            if (match === undefined) {
+              missing.push({ coordinates, ...(target.driverId === undefined ? {} : { driverId: target.driverId }) })
+              continue
+            }
+            let wasImported = false
+            if (shouldImport) {
+              const status = await deps.drivers.importLocalJar(target.jar, true)
+              if (status !== undefined) {
+                wasImported = true
+                imported.push(coordinates)
+              }
+            }
+            found.push({
+              coordinates,
+              ...(match.path === undefined ? {} : { path: match.path }),
+              ...(match.source === undefined ? {} : { source: match.source }),
+              ...(match.sizeBytes === undefined ? {} : { sizeBytes: match.sizeBytes }),
+              ...(target.driverId === undefined ? {} : { driverId: target.driverId }),
+              imported: wasImported,
+            })
+          }
+          return { repo: search.repo, found, missing, imported }
         } catch (error) {
           return fail(error)
         }

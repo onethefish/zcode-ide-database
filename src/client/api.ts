@@ -13,6 +13,10 @@ import type {
   DriverStatus,
   EnvStatus,
   ExplainResult,
+  ImportedLocalJar,
+  JarRef,
+  LocalJarMatch,
+  MavenLocalRepoStatus,
   ObjectListResult,
   PrefetchProgress,
   QueryResult,
@@ -159,6 +163,13 @@ export const api = {
     post<RedisCommandResult>('/redis/command', { id, command, allowWrite, ...(db === undefined ? {} : { db }) }),
 
   downloadDriver: (driverId: string) => post<DriverStatus>('/drivers/download', { driverId }),
+  importLocalDrivers: (driverId?: string) =>
+    post<{ repo: MavenLocalRepoStatus; drivers: DriverStatus[]; imported: ImportedLocalJar[] }>(
+      '/drivers/import-local',
+      driverId === undefined ? {} : { driverId },
+    ),
+  checkLocalDrivers: (jars: JarRef[]) =>
+    post<{ repo: MavenLocalRepoStatus; matches: LocalJarMatch[] }>('/drivers/local-check', { jars }),
   /** Downloads and unpacks a JRE into the data directory; resolves with the refreshed env. */
   downloadJava: () => post<EnvStatus>('/java/download'),
   saveCustomDriver: (driver: Partial<DriverConfig> & { jars?: unknown }) =>

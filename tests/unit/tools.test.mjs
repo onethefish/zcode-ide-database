@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { jarCoordinates } from '../../lib/shared/presets.js'
 import { createDatabaseTools } from '../../lib/host/tools.js'
 
 function connection(overrides = {}) {
@@ -60,9 +61,36 @@ function harness(initial = {}) {
   }
   const structure = { clear: vi.fn(), putSchemas: vi.fn(), get: vi.fn(() => undefined) }
   const prefetch = { cancel: vi.fn() }
+  const localRepo = { path: '/home/u/.m2/repository', source: 'default', exists: true }
+  const mysqlJar = {
+    group: 'com.mysql',
+    artifact: 'mysql-connector-j',
+    version: '8.4.0',
+    coordinates: 'com.mysql:mysql-connector-j:8.4.0',
+    downloaded: false,
+    file: '/data/mysql-connector-j.jar',
+  }
+  const drivers = {
+    statuses: () => [
+      { id: 'mysql', needsJava: true, allJarsPresent: true, jars: [mysqlJar] },
+      { id: 'redis', needsJava: false, allJarsPresent: true, jars: [] },
+    ],
+    localRepoStatus: vi.fn(() => localRepo),
+    searchLocalJars: vi.fn((jars) => ({
+      repo: localRepo,
+      matches: jars.map((jar) => ({ coordinates: jarCoordinates(jar), found: false })),
+    })),
+    importLocalJar: vi.fn(async (jar) => ({
+      ...jar,
+      coordinates: jarCoordinates(jar),
+      downloaded: true,
+      file: `/data/${jar.artifact}.jar`,
+      source: 'cache',
+    })),
+  }
   const deps = {
     config,
-    drivers: { statuses: () => [{ id: 'mysql', allJarsPresent: true, jars: [] }] },
+    drivers,
     sql: {
       isConnected: () => true,
       query,
@@ -99,6 +127,8 @@ function harness(initial = {}) {
     purgeConnection,
     structure,
     prefetch,
+    drivers,
+    localRepo,
   }
 }
 
@@ -120,6 +150,7 @@ describe('createDatabaseTools', () => {
       'db_redis_inspect',
       'db_redis_scan',
       'db_refresh_connection',
+      'db_search_local_drivers',
       'db_test_connection',
       'db_update_connection',
     ])
@@ -393,6 +424,138 @@ describe('createDatabaseTools', () => {
       /必须显式指定 port/,
     )
     expect(saveConnection).not.toHaveBeenCalled()
+  })
+
+  it('searches local caches for every configured driver', async () => {
+    const { byName, deps, drivers, localRepo } = harness()
+    const customDriver = {
+      id: 'custom-1',
+      name: 'Acme',
+      dialect: 'generic',
+      driverClass: 'com.acme.Driver',
+      urlTemplate: 'jdbc:acme://{{host}}:{{port}}',
+      jars: [{ group: 'com.acme', artifact: 'acme-jdbc', version: '1.0' }],
+    }
+    deps.config.get = () => ({
+      connections: [],
+      trash: [],
+      settings: deps.config.settings(),
+      drivers: [customDriver],
+    })
+    drivers.searchLocalJars.mockImplementation((jars) => ({
+      repo: localRepo,
+      matches: jars.map((jar) => {
+        const coordinates = jarCoordinates(jar)
+        return coordinates === 'com.mysql:mysql-connector-j:8.4.0'
+          ? { coordinates, found: true, path: '/repo/mysql-connector-j-8.4.0.jar', source: 'local-maven', sizeBytes: 2048 }
+          : { coordinates, found: false }
+      }),
+    }))
+
+    const value = await byName('db_search_local_drivers').execute({})
+
+    expect(drivers.searchLocalJars).toHaveBeenCalledTimes(1)
+    const [jars, force] = drivers.searchLocalJars.mock.calls[0]
+    expect(force).toBe(true)
+    // mysql and oceanbase-mysql share one coordinate: deduped, first driver wins.
+    expect(jars.filter((jar) => jar.group === 'com.mysql' && jar.artifact === 'mysql-connector-j')).toHaveLength(1)
+    expect(jars).toContainEqual({ group: 'com.acme', artifact: 'acme-jdbc', version: '1.0' })
+    expect(value.repo).toEqual(localRepo)
+    expect(value.found).toEqual([
+      {
+        coordinates: 'com.mysql:mysql-connector-j:8.4.0',
+        path: '/repo/mysql-connector-j-8.4.0.jar',
+        source: 'local-maven',
+        sizeBytes: 2048,
+        driverId: 'mysql',
+        imported: false,
+      },
+    ])
+    expect(value.imported).toEqual([])
+    expect(value.missing).toContainEqual({ coordinates: 'org.mariadb.jdbc:mariadb-java-client:3.4.1', driverId: 'mariadb' })
+    expect(value.missing).toContainEqual({ coordinates: 'com.acme:acme-jdbc:1.0', driverId: 'custom-1' })
+    expect(value.missing).toHaveLength(jars.length - 1)
+  })
+
+  it('parses coordinates for db_search_local_drivers and rejects invalid ones', async () => {
+    const { byName, drivers, localRepo } = harness()
+    drivers.searchLocalJars.mockImplementation((jars) => ({
+      repo: localRepo,
+      matches: jars.map((jar) => ({ coordinates: jarCoordinates(jar), found: false })),
+    }))
+
+    const value = await byName('db_search_local_drivers').execute({
+      coordinates: ['org.example:widget:1.2.3', 'org.example:widget:1.2.3:jre8'],
+    })
+
+    expect(drivers.searchLocalJars.mock.calls[0][0]).toEqual([
+      { group: 'org.example', artifact: 'widget', version: '1.2.3' },
+      { group: 'org.example', artifact: 'widget', version: '1.2.3', classifier: 'jre8' },
+    ])
+    expect(value.missing).toEqual([
+      { coordinates: 'org.example:widget:1.2.3' },
+      { coordinates: 'org.example:widget:1.2.3:jre8' },
+    ])
+    await expect(byName('db_search_local_drivers').execute({ coordinates: ['not-a-coordinate'] })).rejects.toThrow(
+      /非法的 Maven 坐标：not-a-coordinate/,
+    )
+    await expect(byName('db_search_local_drivers').execute({ coordinates: 'org.example:widget:1.0' })).rejects.toThrow(
+      /coordinates 必须是字符串数组/,
+    )
+  })
+
+  it('imports matched jars for db_search_local_drivers when import=true', async () => {
+    const { byName, drivers, localRepo } = harness()
+    drivers.searchLocalJars.mockImplementation((jars) => ({
+      repo: localRepo,
+      matches: jars.map((jar) => ({
+        coordinates: jarCoordinates(jar),
+        found: true,
+        path: `/repo/${jar.artifact}.jar`,
+        source: 'local-maven',
+        sizeBytes: 4096,
+      })),
+    }))
+
+    const value = await byName('db_search_local_drivers').execute({
+      coordinates: ['com.mysql:mysql-connector-j:8.4.0'],
+      import: true,
+    })
+
+    expect(drivers.importLocalJar).toHaveBeenCalledWith(
+      { group: 'com.mysql', artifact: 'mysql-connector-j', version: '8.4.0' },
+      true,
+    )
+    expect(value.found).toEqual([
+      {
+        coordinates: 'com.mysql:mysql-connector-j:8.4.0',
+        path: '/repo/mysql-connector-j.jar',
+        source: 'local-maven',
+        sizeBytes: 4096,
+        imported: true,
+      },
+    ])
+    expect(value.imported).toEqual(['com.mysql:mysql-connector-j:8.4.0'])
+  })
+
+  it('supports driver lookup and unknown/Redis drivers in db_search_local_drivers', async () => {
+    const { byName, drivers, localRepo } = harness()
+    drivers.searchLocalJars.mockImplementation((jars) => ({
+      repo: localRepo,
+      matches: jars.map((jar) => ({ coordinates: jarCoordinates(jar), found: false })),
+    }))
+
+    const byDriver = await byName('db_search_local_drivers').execute({ driver: 'mysql' })
+    expect(drivers.searchLocalJars.mock.calls[0][0]).toEqual([
+      { group: 'com.mysql', artifact: 'mysql-connector-j', version: '8.4.0' },
+    ])
+    expect(byDriver.missing).toEqual([{ coordinates: 'com.mysql:mysql-connector-j:8.4.0', driverId: 'mysql' }])
+
+    const redis = await byName('db_search_local_drivers').execute({ driver: 'redis' })
+    expect(drivers.searchLocalJars.mock.calls[1][0]).toEqual([])
+    expect(redis).toMatchObject({ found: [], missing: [], imported: [] })
+
+    await expect(byName('db_search_local_drivers').execute({ driver: 'nope' })).rejects.toThrow(/驱动不存在：nope/)
   })
 
   it('validates the Redis db index in every tool', async () => {

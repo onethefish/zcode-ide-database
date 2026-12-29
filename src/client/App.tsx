@@ -108,6 +108,7 @@ export function App(props: AppProps): ReactElement {
   const [toast, setToast] = useState<ToastState | null>(null)
   const [savingSettings, setSavingSettings] = useState(false)
   const [downloading, setDownloading] = useState('')
+  const [searchingLocal, setSearchingLocal] = useState(false)
   const [downloadingJava, setDownloadingJava] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [trashOpen, setTrashOpen] = useState(false)
@@ -334,6 +335,24 @@ export function App(props: AppProps): ReactElement {
       notify(t("下载失败：{error}", { error: errorText(error) }), 'error')
     } finally {
       setDownloading('')
+    }
+  }
+
+  async function searchLocalDrivers(driverId?: string): Promise<void> {
+    setSearchingLocal(true)
+    try {
+      const result = await api.importLocalDrivers(driverId)
+      updateDrivers(result.drivers)
+      if (result.imported.length > 0) {
+        notify(t("本地仓库中已找到 {n} 个驱动依赖", { n: String(result.imported.length) }), 'success')
+      } else {
+        notify(t("本地仓库中没有找到匹配的驱动"), 'info')
+      }
+      void refresh()
+    } catch (error) {
+      notify(t("检索本地仓库失败：{error}", { error: errorText(error) }), 'error')
+    } finally {
+      setSearchingLocal(false)
     }
   }
 
@@ -926,11 +945,13 @@ export function App(props: AppProps): ReactElement {
           drivers={snapshot.drivers}
           saving={savingSettings}
           downloading={downloading}
+          searchingLocal={searchingLocal}
           downloadingJava={downloadingJava}
           onClose={() => setSettingsOpen(false)}
           onSave={(next) => void saveSettings(next)}
           onRefresh={() => void refresh()}
           onDownload={(driverId) => void downloadDriver(driverId)}
+          onSearchLocal={() => void searchLocalDrivers()}
           onDownloadJava={() => void downloadJava()}
           onAddCustomDriver={() => setDriverModal({ open: true, editing: null })}
           onEditCustomDriver={(driver) => setDriverModal({ open: true, editing: driver })}

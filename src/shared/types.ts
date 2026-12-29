@@ -42,12 +42,23 @@ export interface JarRef {
   classifier?: string
 }
 
+/** Where a usable copy of a driver jar currently lives. */
+export type JarSource = 'cache' | 'local-maven' | 'local-gradle' | 'missing'
+
 export interface JarStatus extends JarRef {
   /** `com.mysql:mysql-connector-j:8.4.0` */
   coordinates: string
   downloaded: boolean
   file: string
   sizeBytes?: number
+  /**
+   * Plugin cache (`cache`) wins; otherwise a matching jar found in the user's
+   * local Maven repository / Gradle module cache, or `missing`.
+   */
+  source?: JarSource
+  /** Absolute path of the matching jar in the local Maven/Gradle cache. */
+  localPath?: string
+  localSizeBytes?: number
 }
 
 export interface PresetSpec {
@@ -105,6 +116,16 @@ export interface DbSettings {
   /** Explicit java executable; empty = JAVA_HOME / PATH discovery. */
   javaPath: string
   mavenMirror: 'central' | 'aliyun'
+  /**
+   * Custom local Maven repository directory. Empty means auto-detect:
+   * ~/.m2/settings.xml <localRepository>, then ~/.m2/repository.
+   */
+  mavenLocalRepo?: string
+  /**
+   * Look for driver jars in the local Maven repository and Gradle module
+   * cache before downloading from the remote mirror. Defaults to true.
+   */
+  mavenLocalSearch?: boolean
   /** Agent tools may run INSERT/UPDATE/DELETE/DDL on non-read-only connections. */
   allowAgentWrites: boolean
   redisScanCount: number
@@ -267,6 +288,31 @@ export interface JavaStatus {
   candidates?: JavaCandidate[]
 }
 
+export interface MavenLocalRepoStatus {
+  /** Effective local Maven repository directory. */
+  path: string
+  source: 'setting' | 'settings-xml' | 'default'
+  exists: boolean
+  /** Auto-detected Gradle module cache, present only when the directory exists. */
+  gradleCache?: string
+}
+
+/** Result of looking up one Maven coordinate in the local caches. */
+export interface LocalJarMatch {
+  coordinates: string
+  found: boolean
+  path?: string
+  source?: 'local-maven' | 'local-gradle'
+  sizeBytes?: number
+}
+
+export interface ImportedLocalJar {
+  driverId: string
+  coordinates: string
+  path: string
+  source: 'local-maven' | 'local-gradle'
+}
+
 export interface EnvStatus {
   java: JavaStatus
   dataDir: string
@@ -275,6 +321,8 @@ export interface EnvStatus {
   bridgeBuilt: boolean
   pluginVersion: string
   platform: string
+  /** Detected local Maven repository (and Gradle cache, when present). */
+  mavenLocalRepo?: MavenLocalRepoStatus
 }
 
 export interface ConfigSnapshot {

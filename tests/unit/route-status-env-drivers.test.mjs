@@ -6,6 +6,7 @@ import { createRouteHandler } from '../../lib/host/routes.js'
 
 const servers = []
 const calls = { ensureJars: [], resolvePreset: [], resolveCustom: [] }
+const localRepo = { path: '/home/u/.m2/repository', source: 'default', exists: true }
 
 const mysqlStatus = {
   id: 'mysql',
@@ -49,6 +50,7 @@ function deps() {
     secrets: {},
     drivers: {
       statuses: () => statuses,
+      localRepoStatus: () => localRepo,
       resolvePreset: (preset) => {
         calls.resolvePreset.push(preset)
         return { id: 'mysql', jars: ['mysql-connector-j.jar'] }
@@ -112,6 +114,7 @@ describe('POST /status over HTTP', () => {
     expect(result.body.data.drivers).toHaveLength(1)
     expect(result.body.data.env.pluginVersion).toBe('1.2.3')
     expect(result.body.data.env.bridgeBuilt).toBe(true)
+    expect(result.body.data.env.mavenLocalRepo).toEqual(localRepo)
     // The tree-comments notice is still unread on a fresh install.
     expect(result.body.data.notices.map((notice) => notice.id)).toEqual(['table-comments'])
   })
@@ -128,6 +131,7 @@ describe('POST /env over HTTP', () => {
       data: { dataDir: '/tmp', configPath: '/tmp/config.json', bridgeJar: '/tmp/bridge.jar', pluginVersion: '1.2.3' },
     })
     expect(result.body.data.platform).toBe(`${process.platform}-${process.arch}`)
+    expect(result.body.data.mavenLocalRepo).toEqual(localRepo)
   })
 })
 

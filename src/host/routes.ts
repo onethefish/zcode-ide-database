@@ -9,7 +9,10 @@ import type {
   ConnectionDraft,
   DriverStatus,
   EnvStatus,
+  ImportedLocalJar,
+  JarRef,
   JavaStatus,
+  MavenLocalRepoStatus,
   QueryResult,
   RedisCommandResult,
   RedisDatabasesResult,
@@ -27,10 +30,11 @@ import type {
   TableDescription,
 } from '../shared/types.js'
 import type { ConfigStore } from './config.js'
-import type { DriverManager } from './drivers.js'
+import type { DriverManager, ResolvedJdbcDriver } from './drivers.js'
 import { DbError, toWireError } from './errors.js'
 import type { JavaLocator } from './java.js'
 import type { JreManager } from './jre.js'
+import { resolveMavenLocalRepo } from './mavenlocal.js'
 import type { PluginPaths } from './paths.js'
 import type { DescriptionPrefetcher } from './prefetch.js'
 import type { RedisManager } from './redis.js'
@@ -207,9 +211,69 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function localRepoStatusOf(deps: RouteDeps): MavenLocalRepoStatus | undefined {
+  const candidate = deps.drivers as { localRepoStatus?: () => MavenLocalRepoStatus }
+  return typeof candidate.localRepoStatus === 'function' ? candidate.localRepoStatus() : undefined
+}
+
+function localRepoOf(deps: RouteDeps): MavenLocalRepoStatus {
+  return localRepoStatusOf(deps) ?? resolveMavenLocalRepo(deps.config.settings())
+}
+
+const JAR_PART_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const LOCAL_JARS_MAX = 8
+
+function jarPartOf(record: Record<string, unknown>, key: string, max: number): string | undefined {
+  const value = record[key]
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.length > max || !JAR_PART_PATTERN.test(trimmed)) return undefined
+  return trimmed
+}
+
+function parseLocalCheckJars(value: unknown): JarRef[] {
+  if (!Array.isArray(value)) throw new DbError('invalid', 'jars 必须是数组')
+  if (value.length < 1 || value.length > LOCAL_JARS_MAX) {
+    throw new DbError('invalid', `jars 必须包含 1-${LOCAL_JARS_MAX} 个坐标`)
+  }
+  return value.map((raw, index) => {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new DbError('invalid', `第 ${index + 1} 个 jar 坐标必须是对象`)
+    }
+    const record = raw as Record<string, unknown>
+    const group = jarPartOf(record, 'group', 200)
+    const artifact = jarPartOf(record, 'artifact', 200)
+    const version = jarPartOf(record, 'version', 100)
+    const classifierRaw = record.classifier
+    const classifier =
+      classifierRaw === undefined || classifierRaw === null ? undefined : jarPartOf(record, 'classifier', 100)
+    const invalidClassifier =
+      classifierRaw !== undefined && classifierRaw !== null && classifier === undefined
+    if (group === undefined || artifact === undefined || version === undefined || invalidClassifier) {
+      throw new DbError(
+        'invalid',
+        `非法的 Maven 坐标：${String(record.group ?? '')}:${String(record.artifact ?? '')}:${String(record.version ?? '')}`,
+      )
+    }
+    return {
+      group,
+      artifact,
+      version,
+      ...(classifier === undefined ? {} : { classifier }),
+    }
+  })
+}
+
+function resolvedDriverOfStatus(deps: RouteDeps, status: DriverStatus): ResolvedJdbcDriver {
+  return status.preset !== null
+    ? deps.drivers.resolvePreset(status.preset)
+    : deps.drivers.resolveCustom(status.id)
+}
+
 function envStatus(deps: RouteDeps): EnvStatus {
   const settings = deps.config.settings()
   const java: JavaStatus = deps.java.locate(settings.javaPath)
+  const mavenLocalRepo = localRepoStatusOf(deps)
   return {
     java,
     dataDir: deps.paths.dataDir,
@@ -218,6 +282,7 @@ function envStatus(deps: RouteDeps): EnvStatus {
     bridgeBuilt: deps.java.bridgeReady(deps.paths.bridgeJar),
     pluginVersion: deps.paths.version,
     platform: `${process.platform}-${process.arch}`,
+    ...(mavenLocalRepo === undefined ? {} : { mavenLocalRepo }),
   }
 }
 
@@ -618,6 +683,53 @@ async function handle(deps: RouteDeps, request: IncomingMessage, response: Serve
       if (driverId === '') throw new DbError('invalid', '缺少 driverId')
       const status = await ensureDriver(deps, driverId)
       sendJson(response, 200, { ok: true, data: status })
+      return
+    }
+    case '/drivers/import-local': {
+      const rawId = data.driverId
+      if (rawId !== undefined && rawId !== null && typeof rawId !== 'string') {
+        throw new DbError('invalid', 'driverId 必须是字符串')
+      }
+      const driverId = typeof rawId === 'string' ? rawId.trim() : ''
+      const statuses = deps.drivers.statuses()
+      const targets: DriverStatus[] = []
+      if (driverId !== '') {
+        const status = statuses.find((entry) => entry.id === driverId)
+        if (status === undefined) throw new DbError('not-found', `驱动不存在：${driverId}`)
+        targets.push(status)
+      } else {
+        for (const status of statuses) {
+          if (status.needsJava && status.jars.length > 0) targets.push(status)
+        }
+      }
+      const imported: ImportedLocalJar[] = []
+      for (const status of targets) {
+        if (!status.needsJava || status.jars.length === 0) continue
+        const resolved = resolvedDriverOfStatus(deps, status)
+        const results = await deps.drivers.importLocalJars(resolved.jars, true)
+        for (const result of results) {
+          imported.push({
+            driverId: status.id,
+            coordinates: result.jar.coordinates,
+            path: result.path,
+            source: result.source,
+          })
+        }
+      }
+      sendJson(response, 200, {
+        ok: true,
+        data: {
+          repo: localRepoOf(deps),
+          drivers: deps.drivers.statuses(),
+          imported,
+        },
+      })
+      return
+    }
+    case '/drivers/local-check': {
+      const jars = parseLocalCheckJars(data.jars)
+      const result = deps.drivers.searchLocalJars(jars, true)
+      sendJson(response, 200, { ok: true, data: { repo: result.repo, matches: result.matches } })
       return
     }
     case '/drivers/custom/save': {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { readFile, rename, writeFile, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -16,14 +17,18 @@ import {
 import type {
   DriverConfig,
   DriverStatus,
+  ImportedLocalJar,
   JarRef,
   JarStatus,
+  LocalJarMatch,
+  MavenLocalRepoStatus,
   PresetId,
   SqlDialect,
 } from '../shared/types.js'
 import type { ConfigStore } from './config.js'
 import { DbError } from './errors.js'
 import { readResponseLimited, readResponseTextLimited } from './httpbody.js'
+import { findLocalJar, resolveMavenLocalRepo } from './mavenlocal.js'
 import type { PluginPaths } from './paths.js'
 
 const MAX_DRIVER_BYTES = 256 * 1024 * 1024
@@ -57,10 +62,19 @@ export class DriverManager {
     private readonly paths: PluginPaths,
     private readonly config: ConfigStore,
     private readonly log: (message: string) => void = () => {},
+    private readonly homeDir: string = homedir(),
   ) {}
 
   jarPath(jar: JarRef): string {
     return join(this.paths.driversDir, jarCacheName(jar))
+  }
+
+  localRepoStatus(): MavenLocalRepoStatus {
+    return resolveMavenLocalRepo(this.config.settings(), this.homeDir)
+  }
+
+  private localSearchEnabled(): boolean {
+    return this.config.settings().mavenLocalSearch !== false
   }
 
   jarStatus(jar: JarRef): JarStatus {
@@ -74,13 +88,26 @@ export class DriverManager {
     } catch {
       // missing
     }
-    return {
+    const base: JarStatus = {
       ...jar,
       coordinates: jarCoordinates(jar),
       downloaded,
       file,
       ...(sizeBytes === undefined ? {} : { sizeBytes }),
     }
+    if (downloaded) return { ...base, source: 'cache' }
+    if (this.localSearchEnabled()) {
+      const match = findLocalJar(jar, this.localRepoStatus())
+      if (match !== undefined) {
+        return {
+          ...base,
+          source: match.source,
+          localPath: match.path,
+          localSizeBytes: match.sizeBytes,
+        }
+      }
+    }
+    return { ...base, source: 'missing' }
   }
 
   private statusOfPreset(id: PresetId): DriverStatus {
@@ -165,8 +192,126 @@ export class DriverManager {
     throw new DbError(
       'jar-missing',
       `驱动 jar 尚未下载：${missing.map((jar) => jar.coordinates).join('、')}`,
-      `请先调用工具 db_download_driver（driver: "${driver.id}"）下载。`,
+      `请先调用工具 db_download_driver（driver: "${driver.id}"）下载，或使用 db_search_local_drivers / 设置中的“检索本地仓库”导入。`,
     )
+  }
+
+  /** Explicitly search the local caches; `force` ignores the mavenLocalSearch setting. */
+  searchLocalJars(jars: JarRef[], force = true): { repo: MavenLocalRepoStatus; matches: LocalJarMatch[] } {
+    const repo = this.localRepoStatus()
+    const allowed = force || this.localSearchEnabled()
+    const matches = jars.map((jar): LocalJarMatch => {
+      const coordinates = jarCoordinates(jar)
+      if (!allowed) return { coordinates, found: false }
+      const match = findLocalJar(jar, repo)
+      if (match === undefined) return { coordinates, found: false }
+      return {
+        coordinates,
+        found: true,
+        path: match.path,
+        source: match.source,
+        sizeBytes: match.sizeBytes,
+      }
+    })
+    return { repo, matches }
+  }
+
+  private async copyLocalJar(
+    jar: JarRef,
+    force: boolean,
+  ): Promise<{ jar: JarStatus; path: string; source: 'local-maven' | 'local-gradle' } | undefined> {
+    if (!force && !this.localSearchEnabled()) return undefined
+    const match = findLocalJar(jar, this.localRepoStatus())
+    if (match === undefined) return undefined
+    const file = this.jarPath(jar)
+    try {
+      const stat = statSync(file)
+      if (stat.isFile() && stat.size > 0) {
+        return { jar: this.jarStatus(jar), path: match.path, source: match.source }
+      }
+    } catch {
+      // cache file is missing; copy it below
+    }
+    let payload: Buffer
+    try {
+      payload = await readFile(match.path)
+    } catch (error) {
+      this.log(`failed to read local jar ${match.path}: ${messageOf(error)}`)
+      return undefined
+    }
+    if (payload.length < 1024 || payload[0] !== 0x50 || payload[1] !== 0x4b) {
+      this.log(`local jar is no longer valid: ${match.path}`)
+      return undefined
+    }
+    const temp = `${file}.tmp-${process.pid}-${Date.now()}`
+    try {
+      mkdirSync(this.paths.driversDir, { recursive: true, mode: 0o700 })
+      await writeFile(temp, payload, { mode: 0o600 })
+      await rename(temp, file)
+    } catch (error) {
+      await unlink(temp).catch(() => {})
+      this.log(`failed to import local jar ${jarCoordinates(jar)} from ${match.path}: ${messageOf(error)}`)
+      return undefined
+    }
+    this.log(`imported ${jarCoordinates(jar)} from ${match.path}`)
+    return { jar: this.jarStatus(jar), path: match.path, source: match.source }
+  }
+
+  async importLocalJar(jar: JarRef, force = false): Promise<JarStatus | undefined> {
+    const current = this.jarStatus(jar)
+    if (current.downloaded) return current
+    const imported = await this.copyLocalJar(jar, force)
+    return imported?.jar
+  }
+
+  async importLocalJars(
+    jars: JarRef[],
+    force = true,
+  ): Promise<Array<{ jar: JarStatus; path: string; source: 'local-maven' | 'local-gradle' }>> {
+    const results: Array<{ jar: JarStatus; path: string; source: 'local-maven' | 'local-gradle' }> = []
+    const seen = new Set<string>()
+    for (const jar of jars) {
+      const coordinates = jarCoordinates(jar)
+      if (seen.has(coordinates)) continue
+      seen.add(coordinates)
+      const current = this.jarStatus(jar)
+      if (current.downloaded) {
+        if (force || this.localSearchEnabled()) {
+          const match = findLocalJar(jar, this.localRepoStatus())
+          if (match !== undefined) results.push({ jar: current, path: match.path, source: match.source })
+        }
+        continue
+      }
+      const imported = await this.copyLocalJar(jar, force)
+      if (imported !== undefined) results.push(imported)
+    }
+    return results
+  }
+
+  async importLocalDrivers(list: Array<{ driverId: string; driver: ResolvedJdbcDriver }>): Promise<ImportedLocalJar[]> {
+    const imported: ImportedLocalJar[] = []
+    for (const entry of list) {
+      const results = await this.importLocalJars(entry.driver.jars, true)
+      for (const result of results) {
+        imported.push({
+          driverId: entry.driverId,
+          coordinates: result.jar.coordinates,
+          path: result.path,
+          source: result.source,
+        })
+      }
+    }
+    return imported
+  }
+
+  /** Import locally available jars before connecting; never downloads from the network. */
+  async ensureLocalJars(driver: ResolvedJdbcDriver): Promise<void> {
+    for (let index = 0; index < driver.jars.length; index += 1) {
+      const jar = driver.jars[index]
+      if (jar === undefined || jar.downloaded) continue
+      const imported = await this.importLocalJar(jar, false)
+      if (imported !== undefined) driver.jars[index] = imported
+    }
   }
 
   async ensureJars(driver: ResolvedJdbcDriver): Promise<JarStatus[]> {
@@ -187,9 +332,15 @@ export class DriverManager {
     if (current.downloaded) return current
     const running = this.inFlight.get(coordinates)
     if (running !== undefined) return running
-    const task = this.performDownload(jar).finally(() => this.inFlight.delete(coordinates))
+    const task = this.fetchOrImport(jar).finally(() => this.inFlight.delete(coordinates))
     this.inFlight.set(coordinates, task)
     return task
+  }
+
+  private async fetchOrImport(jar: JarRef): Promise<JarStatus> {
+    const imported = await this.importLocalJar(jar, false)
+    if (imported !== undefined && imported.downloaded) return imported
+    return this.performDownload(jar)
   }
 
   private async performDownload(jar: JarRef): Promise<JarStatus> {

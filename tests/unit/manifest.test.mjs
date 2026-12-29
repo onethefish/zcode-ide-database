@@ -29,10 +29,10 @@ describe('ZCode plugin manifest', () => {
   })
 
   it('declares every registered agent tool through the MCP server', () => {
-    // The View tool (`api`) belongs to the extension view; the 16 db_* tools
+    // The View tool (`api`) belongs to the extension view; the 17 db_* tools
     // live in the MCP server and are generated from createDatabaseTools().
     const registered = tools.map((tool) => tool.name).sort()
-    expect(registered).toHaveLength(16)
+    expect(registered).toHaveLength(17)
     expect(new Set(registered).size).toBe(registered.length)
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(20)

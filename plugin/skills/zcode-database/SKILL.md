@@ -11,6 +11,6 @@ license: MIT
 2. 浏览元数据：`db_list_schemas` → `db_list_objects` → `db_describe_table` / `db_get_ddl`。
 3. 查询数据：`db_execute_sql` 默认只允许只读语句；需要写操作时先在数据库面板设置里开启 `allowAgentWrites`，只读连接永远拒绝写操作。修改前先用只读查询确认影响范围。
 4. Redis：`db_redis_scan`、`db_redis_inspect`、`db_redis_command`；写命令同样需要 `allowAgentWrites` 且不能是只读连接。
-5. JDBC 连接需要 Java 8+ 与对应驱动 jar：缺少驱动用 `db_download_driver`；缺少 Java 可让用户在面板设置中下载运行环境。
+5. JDBC 连接需要 Java 8+ 与对应驱动 jar：可先用 `db_search_local_drivers` 检索本机 Maven 仓库（`~/.m2`，可配置）与 Gradle 缓存，传 `import: true` 可直接导入；`db_download_driver` 也会自动优先检索本地仓库，未命中再在线下载。缺少 Java 可让用户在面板设置中下载运行环境。
 
 可视化面板：ZCode 左侧导航「数据库」，或右侧面板「新标签页 → 扩展 → 数据库」/ 命令面板「打开数据库」。面板支持连接管理、数据树、表数据网格和查询控制台（含补全、事务、导出）。
